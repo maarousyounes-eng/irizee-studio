@@ -39,7 +39,7 @@ export default function SlideCards({ slides, onChange, products = [], canPerson 
             )}
             <div className="grid sm:grid-cols-[1fr_1.4fr] gap-2 items-start">
               <input className={INPUT} value={x.title} maxLength={80} onChange={(e) => set(i, { title: e.target.value })} aria-label={`Titre de la slide ${i + 1}`} placeholder="Titre" />
-              <textarea className={INPUT + (text ? " min-h-[92px]" : " min-h-[44px]")} rows={text ? 4 : 1} value={x.body} maxLength={360} onChange={(e) => set(i, { body: e.target.value })} aria-label={`Texte de la slide ${i + 1}`}
+              <textarea className={INPUT + (text ? " min-h-[92px]" : " min-h-[64px]")} rows={text ? 4 : 2} value={x.body} maxLength={360} onChange={(e) => set(i, { body: e.target.value })} aria-label={`Texte de la slide ${i + 1}`}
                 placeholder={text ? "L'explication : un point par ligne\n• premier point\n• deuxième point" : "Petit texte (facultatif)"} />
             </div>
           </div>

@@ -843,7 +843,7 @@ async function qualityCheckInner(sb: SupabaseClient, image: ImageRow) {
   const textZone = sa?.visual_type === "ad" ? String((sa?.type_params as any)?.textZone ?? "") : "";
   const overlay = wantsPhoneUi(String(sa?.analysis ?? ""), String(sa?.prompt ?? ""));
   const qcParts = noProduct
-    ? [{ text: qcPromptNoProduct(before ? { instruction: instr!, refCount: qcRefs.length } : undefined, { modelRef: !!modelRef, overlay }) }, imgPart(gen.buf, gen.mime), ...(before ? [imgPart(before.buf, before.mime)] : []), ...qcRefs.map((r) => imgPart(r.buf, r.mime)), ...(modelRef ? [imgPart(modelRef.buf, modelRef.mime)] : [])]
+    ? [{ text: qcPromptNoProduct(before ? { instruction: instr!, refCount: qcRefs.length } : undefined, { modelRef: !!modelRef, overlay, formulaOk: !!qCast && !shoot!.no_product }) }, imgPart(gen.buf, gen.mime), ...(before ? [imgPart(before.buf, before.mime)] : []), ...qcRefs.map((r) => imgPart(r.buf, r.mime)), ...(modelRef ? [imgPart(modelRef.buf, modelRef.mime)] : [])]
     : [{ text: qcPrompt(product, before ? { instruction: instr!, refCount: qcRefs.length } : undefined, { modelRef: !!modelRef, others: qcOthers, overlay, textZone }) }, imgPart(pack.buf, pack.mime), imgPart(gen.buf, gen.mime), ...(before ? [imgPart(before.buf, before.mime)] : []), ...qcRefs.map((r) => imgPart(r.buf, r.mime)), ...extraPacks.map((r) => imgPart(r.buf, r.mime)), ...(modelRef ? [imgPart(modelRef.buf, modelRef.mime)] : [])];
   // Les faits mesurés (taille du produit, part du visage) : lancés en parallèle, ils priment sur le jugement à l'œil
   const factsJob = factCheck(gen, { hasProduct: !noProduct, realSize: product.real_size, people: !qNoPeople }).catch(() => null);
