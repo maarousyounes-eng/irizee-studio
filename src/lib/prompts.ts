@@ -46,6 +46,10 @@ export function buildPrompt(a: {
   product: Product; rules: string[]; userPrompt: string; aspect: string; analysis: string;
   others?: { product: Product; n: number; real?: boolean }[]; hasRealPhoto?: boolean; variation: string; nProductImages: number; hasModelRef: boolean; modelDescription?: string; noPeople: boolean; noProduct?: boolean;
   nModelRefs?: number; seriesRef?: boolean; typeLine?: string; realism?: string; hasStyleRef?: boolean; hasTexture?: boolean; shot?: string; inspMode?: "copy" | "loose"; layoutLine?: string; seriesMode?: "carousel" | "campaign" | "sketch" | "sketchLoose";
+  /** Image sans visage : seulement les mains (carnation donnée en texte) */
+  handsOnly?: boolean; handsOf?: string;
+  /** Image sans emballage mais où le soin lui-même (sa texture) peut apparaître */
+  formula?: string;
 }) {
   const nModels = a.hasModelRef ? Math.max(1, a.nModelRefs ?? 1) : 0;
   // Version courte et cohérente : chaque consigne n'apparaît qu'une fois, sans ordres contradictoires.
@@ -73,6 +77,8 @@ export function buildPrompt(a: {
   ].filter(Boolean).join(" ");
   const person = a.noPeople
     ? "There is no person in the image."
+    : a.handsOnly
+      ? `HANDS ONLY: the image shows only the hands (at most the forearms) of a woman${a.handsOf ? ` matching this description for her skin tone and nails: ${a.handsOf}` : ""}. No face, no head and no body in the frame.`
     : nModels > 1
       ? `PEOPLE: exactly the ${nModels} persons of the MODEL REFERENCES, each appearing once (same faces, skin tones, hair colours and hairstyles)${a.modelDescription ? `: ${a.modelDescription}` : ""}. Take only poses, gestures and expressions from the style reference, never the faces or hair of the people shown there.`
       : a.hasModelRef
@@ -93,7 +99,7 @@ export function buildPrompt(a: {
     a.typeLine ? `\n${a.typeLine}` : "",
     "",
     ...(a.noProduct
-      ? ["3. NO PRODUCT: this image shows no product at all (no bottle, tube, jar, packaging, brand name or logo), even if a reference shows one."]
+      ? ["3. NO PRODUCT: this image shows no product at all (no bottle, tube, jar, packaging, brand name or logo), even if a reference shows one." + (a.formula ? ` The skincare formula itself can appear when the idea asks for it, out of any packaging: ${a.formula}.` : "")]
       : [
         `3. PRODUCT: ${one}. Any product mentioned elsewhere but not listed here must NOT appear.`,
         products.map(productBlock).join("\n\n"),
@@ -404,7 +410,8 @@ export function baAfterPrompt(a: { tp: TypeParams; rules: string[]; hasProduct: 
 }
 
 /** Plan d'un carrousel : pour chaque slide, la photo à créer, ses textes et sa mise en page. */
-export function slidesPlanPrompt(a: { idea: string; n: number; style: string; products: string; rules: string[]; people: boolean; direction?: string; perSlide?: string[][]; taste?: string; feedback?: string; previous?: string }) {
+export function slidesPlanPrompt(a: { idea: string; n: number; style: string; products: string; rules: string[]; people: boolean; direction?: string; perSlide?: string[][]; taste?: string; feedback?: string; previous?: string; free?: { products: string[]; model: boolean } }) {
+  const free = a.free;
   const st = CAROUSEL_STYLES.find((x) => x.id === a.style) ?? CAROUSEL_STYLES[0];
   return [
     "You are the creative director and copywriter of the French cosmetics brand Irizée, planning an Instagram carousel.",
@@ -414,7 +421,13 @@ export function slidesPlanPrompt(a: { idea: string; n: number; style: string; pr
     a.rules.length ? `Brand rules:\n${numbered(a.rules)}` : "",
     a.people ? "A model (always the same person) can appear in some photos." : "No person appears in the photos.",
     a.direction ? `ART DIRECTION chosen by the client for the whole carousel (every photo lives in this universe: same set and materials, colour palette, light and attitude; never describe another universe): ${a.direction}` : "",
-    a.perSlide?.length ? `PRODUCTS PER SLIDE (mandatory: a photo only shows the product(s) listed for its slide, never another one):\n${a.perSlide.map((x, i) => `Slide ${i + 1}: ${x.join(" + ") || "no product"}`).join("\n")}` : "",
+    free ? [
+      "WHAT EACH SLIDE SHOWS IS DECIDED SLIDE BY SLIDE, by you, to serve the story. A good carousel is a MIX of slide kinds, not a product photo repeated: product shots, the model, a gesture with hands only, the texture of the formula alone, an ingredient or a mood detail, and TEXT slides that explain.",
+      `Available: ${free.products.length ? `the product(s) ${free.products.map((x) => `"${x}"`).join(", ")}` : "no product"}${free.model ? "; one model (the same person on every slide where she appears)" : "; no model"}.`,
+      "For each photo slide choose: \"products\" = the exact names of the products visible in the photo (an empty list is allowed)" + (free.model ? "; \"person\" = \"model\" (her face or body is visible), \"hands\" (only hands, no face) or \"none\"." : "; \"person\" = \"none\"."),
+      "FIRST understand what the client asks: if the brief says what a slide shows or explains, do exactly that. The photo description must match its \"products\" and \"person\" exactly.",
+    ].join(" ") : "",
+    !free && a.perSlide?.length ? `PRODUCTS PER SLIDE (mandatory: a photo only shows the product(s) listed for its slide, never another one):\n${a.perSlide.map((x, i) => `Slide ${i + 1}: ${x.join(" + ") || "no product"}`).join("\n")}` : "",
     a.taste ? `BRAND TASTE (written by the client and learned from their choices, follow it): ${a.taste}` : "",
     a.feedback ? `The client reacted to your previous plan: "${a.feedback}". Rework the plan according to this feedback: keep what they did not criticise, change what they asked.${a.previous ? `\nYour previous plan:\n${a.previous}` : ""}` : "",
     "Photos are always REAL photography of real physical objects and real sets: never graphic design, illustration, 3D render or collage.",
@@ -424,11 +437,13 @@ export function slidesPlanPrompt(a: { idea: string; n: number; style: string; pr
     "For each slide give:",
     "- photo: French, max 30 words, the photo to shoot (setting, framing, what is visible). Empty string if layout is \"text\".",
     "- title: French headline, max 40 characters (" + (st.id === "mood" ? "can be empty" : "required") + ").",
-    "- body: French short text, max 180 characters (can be empty, usually empty on the cover).",
-    "- layout: \"overlay\" (text on the photo), \"band\" (photo with a solid colour band behind the text) or \"text\" (text-only slide on a plain brand colour, no photo; use it for dense explanations, at most a third of the slides, never the cover).",
+    "- body: French short text, max 180 characters on a photo slide (can be empty, usually empty on the cover). On a \"text\" slide: the explanation itself, max 300 characters, written as 2 to 4 short points, ONE PER LINE (line breaks between points, each line starting with \"• \"), or two short sentences.",
+    "- layout: \"overlay\" (text on the photo), \"band\" (photo with a solid colour band behind the text) or \"text\" (EXPLANATION slide: text only on a plain brand colour, no photo). Use a \"text\" slide whenever something must be explained rather than shown (how it works, the steps of the routine, what is inside, a mistake to avoid, a comparison): at most half of the slides, never the cover.",
     "- zone: where the text goes: \"top\", \"bottom\" or \"center\".",
     "COMPLIANCE (French cosmetics advertising law): no medical or therapeutic claim (never 'soigne', 'guérit', 'traite'), no guaranteed or quantified result, no before/after promise; never invent a number, percentage, study, price or customer review. Use cosmetic wording ('aide à', 'contribue à', 'peau d'apparence plus lumineuse').",
-    'Return JSON only: {"slides": [{"photo": str, "title": str, "body": str, "layout": str, "zone": str}]}',
+    free
+      ? 'Return JSON only: {"slides": [{"photo": str, "title": str, "body": str, "layout": str, "zone": str, "products": [str] (exact product names visible in the photo, or []), "person": "none" | "hands" | "model"}]}'
+      : 'Return JSON only: {"slides": [{"photo": str, "title": str, "body": str, "layout": str, "zone": str}]}',
   ].filter(Boolean).join("\n");
 }
 
@@ -450,13 +465,13 @@ export function shotListPrompt(a: { brief: string; analysis: string; n: number; 
 }
 
 /** « Autre idée » : une nouvelle idée de photo pour une image précise, différente de la précédente. */
-export function anotherIdeaPrompt(a: { brief: string; type: string; slide?: { title: string; body: string } | null; current: string; hint: string; products: string; people: boolean }) {
+export function anotherIdeaPrompt(a: { brief: string; type: string; slide?: { title: string; body: string } | null; current: string; hint: string; products: string; people: boolean; handsOnly?: boolean }) {
   return [
     "You are a top beauty creative director and photographer for the French cosmetics brand Irizée.",
     `The client's brief for this shoot (in French): "${a.brief}"`,
     a.slide && (a.slide.title || a.slide.body) ? `This photo illustrates the carousel slide: "${a.slide.title}" ${a.slide.body ? `— "${a.slide.body}"` : ""}. The new photo must still illustrate this slide.` : "",
     a.products ? `Product(s), exactly as they are (never invent another packaging):\n${a.products}` : "No product in this photo.",
-    a.people ? "A model can appear." : "No person in this photo.",
+    a.handsOnly ? "Only hands can appear (no face, no body)." : a.people ? "A model can appear." : "No person in this photo.",
     a.current ? `The client did NOT like this previous idea, propose something clearly different: "${a.current}"` : "The client did not like the previous photo: propose something clearly different.",
     a.hint ? `The client's wish for the new idea: "${a.hint}" (priority).` : "",
     "Follow the art direction of the brief (backgrounds, light, style, what to avoid). Be bold, specific and editorial; one strong concept; physically plausible; the product (if any) held naturally upright or placed, at its real small size, never an extreme close-up of its label.",
@@ -481,19 +496,29 @@ export function maskEditPrompt(a: { product: Product; rules: string[]; instructi
 }
 
 /** Idées d'images : un directeur artistique propose une idée forte et différente pour CHAQUE image, avant toute génération. */
-export function ideasPrompt(a: { brief: string; n: number; type: string; perImage: string[][]; products: string; rules: string[]; people: boolean; inspMode: "copy" | "loose"; nInsp: number; analysis: string; avoid: string[]; theme?: string; textZone?: string; oneCampaign?: boolean; taste?: string; hero?: boolean }) {
+export function ideasPrompt(a: { brief: string; n: number; type: string; perImage: string[][]; products: string; rules: string[]; people: boolean; inspMode: "copy" | "loose"; nInsp: number; analysis: string; avoid: string[]; theme?: string; textZone?: string; oneCampaign?: boolean; taste?: string; hero?: boolean;
+  /** Plan libre : l'IA décide image par image ce qui apparaît (parmi ce qui est disponible) */
+  free?: { products: string[]; model: boolean }; feedback?: string; previous?: string }) {
+  const free = a.free;
   return [
     "You are the creative director of an award-winning beauty advertising agency (think of the best campaigns of Glossier, Aesop, Byredo, Rhode, Jacquemus beauty, Fenty). You must come up with the IDEAS for the images of a shoot for the French cosmetics brand Irizée.",
     `Client brief (French, absolute priority): "${a.brief}"`,
     a.products ? `Products, exactly as they are (never invent another packaging, colour or product):\n${a.products}` : "No product appears in these images.",
     a.rules.length ? `Brand rules:\n${numbered(a.rules)}` : "",
+    free ? [
+      "WHAT EACH IMAGE SHOWS IS DECIDED IMAGE BY IMAGE, by you, to serve the brief. A good campaign is a MIX, not the same content repeated.",
+      `Available: ${free.products.length ? `the product(s) ${free.products.map((x) => `"${x}"`).join(", ")}` : "no product"}${free.model ? "; one model (the same person in the whole campaign)" : "; no model"}.`,
+      "For each image choose: \"products\" = the exact names of the products visible in it (an empty list is allowed: the formula or texture alone out of its packaging, an ingredient or material, the skin or the face of the model, a gesture, an atmosphere shot of the set)" + (free.model ? "; \"person\" = \"model\" (her face or body is visible), \"hands\" (only hands, no face) or \"none\"." : "; \"person\" = \"none\"."),
+      "FIRST understand what the client asks. If the brief says what it wants to see (in general or image by image), do exactly that, even if it means a product on every image or on none. Only what the brief leaves open is yours to decide" + (free.products.length ? "; in that case most images show a product and the others bring something else (texture, gesture, skin, mood)." : "."),
+      "The text of each idea must match its \"products\" and \"person\" exactly: never mention a product or a person the image does not show.",
+    ].join(" ") : "",
     a.people ? "A model can appear when it serves the idea. She is chosen elsewhere and is the same person in the whole campaign: write only « la mannequin » and NEVER describe her face, hair (colour, length, style), skin tone or age." : "No person appears in these images.",
     a.type === "social" ? "Use: organic Instagram posts." : a.type === "ad" ? "Use: paid social ads: the product must be the hero and the image must stop the scroll." : "",
     a.nInsp ? (a.inspMode === "copy"
       ? `The ${a.nInsp} attached image(s) are references the client wants REPRODUCED: keep their composition, and only vary the staging details from one image to the next.`
       : `The ${a.nInsp} attached image(s) are MOOD references only. Take their level of quality, light and colour mood, but NEVER their concept or composition: an idea that looks like "the same photo with our product" is a failure.`) : "",
     a.analysis ? `Description of the references:\n${a.analysis}` : "",
-    a.perImage.length ? `PRODUCTS PER IMAGE (mandatory):\n${a.perImage.map((p, i) => `Image ${i + 1}: ${p.join(" + ") || "no product"}`).join("\n")}` : "",
+    !free && a.perImage.length ? `PRODUCTS PER IMAGE (mandatory):\n${a.perImage.map((p, i) => `Image ${i + 1}: ${p.join(" + ") || "no product"}`).join("\n")}` : "",
     a.theme ? `ONE SINGLE CAMPAIGN CONCEPT chosen by the client, used for ALL images: "${a.theme}". Every image belongs to this same concept (same set, materials, light, colour palette and art direction). Write ${a.n} shots of THIS concept. Never introduce a different concept.` : "",
     !a.theme && a.oneCampaign ? `First invent ONE strong, original campaign art direction from the brief (central idea, set and materials, palette, light, attitude), then write ${a.n} shots of THIS single direction: same universe for every image. Start every idea with the name of the direction.` : "",
     a.theme || a.oneCampaign ? [
@@ -501,6 +526,7 @@ export function ideasPrompt(a: { brief: string; n: number; type: string; perImag
       a.people
         ? "(a) hero portrait: the model with the product, looking at the camera (ONE image at most); (b) product still life in the set: the product alone, no person, staged with the materials of the set; (c) gesture detail: hands, the product and a prop or garment, no face in frame; (d) wide scene: the whole set with the model seen from head to at least the hips, the product smaller but identifiable; (e) off moment: the model in profile, from behind or looking away, caught in an action of the concept; (f) unexpected angle: top-down, low angle, through or behind an element of the set, or in a reflection."
         : "(a) hero still life: the product staged frontally in the set; (b) wide view: the whole set with the product smaller but identifiable; (c) close detail: part of the product with a material or prop of the set, tight framing; (d) top-down view; (e) the product interacting with a prop or with the formula itself (opened, texture visible); (f) unexpected angle: low angle, through or behind an element of the set, or in a reflection.",
+      free ? `Kinds without packaging are also available: (g) the formula alone: its texture as a macro or a stroke on a surface of the set${free.model ? " or on skin" : ""}, no packaging in frame${free.model ? "; (h) beauty portrait or skin close-up of the model without any product" : ""}.` : "",
       a.hero
         ? `THE FIRST IMAGE OF THE CAMPAIGN IS ALREADY DECIDED and is NOT in your list: it is the hero image shown in the LAST attached image (the sketch the client chose). Look at it: the ${a.n} shots you write are the OTHER images of the campaign, and none of them may repeat its kind, its framing or its pose.`
         : "Shot 1 is always the hero image of the campaign (the strongest, most complete image): it is generated first and approved by the client before the others.",
@@ -509,10 +535,13 @@ export function ideasPrompt(a: { brief: string; n: number; type: string; perImag
     a.theme || a.oneCampaign ? "" : `Write ${a.n} ideas, ONE per image, each using a clearly DIFFERENT creative device. Devices to pick from (or better): play of scale (giant product, miniature set), sculptural set design (plaster, stone, blocks, sand), graphic hard shadows and light shapes, colour blocking, macro of the formula or ingredient as a landscape, water / splash / ripple frozen in motion, reflection and mirror games, levitation with real physical support, unexpected material contrast (chrome, ice, silk, velvet), tight crop on a detail of skin and product, still life with a story, raw ingredient (indigo powder cloud, plant) staged as art.`,
     a.taste ? `BRAND TASTE (written by the client, follow it): ${a.taste}` : "",
     "Always REAL photography of real physical objects and real sets: never graphic design, illustration, 3D render or collage.",
-    "Every idea is physically shootable in a real studio, premium and editorial, never cheesy: no roses, petals, decorative flowers or fruit, no generic aloe slices, no spa candles, no clichés, unless the brief asks for them. Each product appears exactly once, upright or naturally placed, at its real size, clearly identifiable (its label visible in most images, not necessarily facing the camera), never an extreme close-up of the label.",
+    "Every idea is physically shootable in a real studio, premium and editorial, never cheesy: no roses, petals, decorative flowers or fruit, no generic aloe slices, no spa candles, no clichés, unless the brief asks for them. Each product shown in an image appears exactly once in it, upright or naturally placed, at its real size, clearly identifiable (its label visible in most images, not necessarily facing the camera), never an extreme close-up of the label.",
     a.avoid.length ? `Do not repeat these ideas: ${a.avoid.join(" | ")}` : "",
+    a.feedback ? `The client reacted to your previous plan: "${a.feedback}". Rework the plan according to this feedback: keep what they did not criticise, change what they asked.${a.previous ? `\nYour previous plan:\n${a.previous}` : ""}` : "",
     TEXT_ZONES.find((x) => x.id === a.textZone)?.en ? `EVERY idea must leave ${TEXT_ZONES.find((x) => x.id === a.textZone)!.en} of the frame completely empty (plain background) for a headline: compose the scene in the rest of the frame.` : "",
-    'Return JSON only: {"ideas": [{"title": str (French, 2-5 words), "idea": str (French, 35-60 words: concept, set and background, light, how the product is staged, framing)}]}',
+    free
+      ? `Return JSON only: {"ideas": [{"title": str (French, 2-5 words), "idea": str (French, 35-60 words: concept, set and background, light, what is shown and how, framing), "products": [str] (exact product names visible, or []), "person": "none" | "hands" | "model"}]${a.hero ? ', "hero": {"products": [str], "person": "none" | "hands" | "model"} (what the already decided hero image, the LAST attached image, actually shows)' : ""}}`
+      : 'Return JSON only: {"ideas": [{"title": str (French, 2-5 words), "idea": str (French, 35-60 words: concept, set and background, light, how the product is staged, framing)}]}',
   ].filter(Boolean).join("\n");
 }
 

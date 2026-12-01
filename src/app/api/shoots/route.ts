@@ -3,7 +3,7 @@ import { ANALYSIS_SEP, analyzeInspirations, checkQuota } from "@/lib/generation"
 import { withAiCtx } from "@/lib/gemini";
 import { ANALYZE_PROMPT } from "@/lib/prompts";
 import { FORMATS } from "@/types";
-import { isVisualType, BA_CHANGES, BA_ZONES, BA_INTENSITIES, BA_AGES, BA_SKINS, BA_STYLES, baPanelAspect, SOCIAL_STYLES, TEXT_ZONES, CAROUSEL_STYLES, normalizeSlides, emptySlide, type Slide, type TypeParams } from "@/lib/visualTypes";
+import { isVisualType, BA_CHANGES, BA_ZONES, BA_INTENSITIES, BA_AGES, BA_SKINS, BA_STYLES, baPanelAspect, SOCIAL_STYLES, TEXT_ZONES, CAROUSEL_STYLES, normalizeSlides, emptySlide, normalizeCast, HERO_SHOT, type Slide, type TypeParams } from "@/lib/visualTypes";
 import { planSlides } from "@/lib/slides";
 import { proposeIdeas } from "@/lib/ideas";
 
@@ -87,12 +87,16 @@ export async function POST(req: Request) {
     const sketchOk = typeof b.sketchPath === "string" && /^sketches\/[\w\-./]+$/.test(b.sketchPath);
     const ideasIn = (Array.isArray(tpIn.shots) ? tpIn.shots : []).map((x) => String(x ?? "").trim().slice(0, 700)).filter(Boolean).slice(0, 12);
     if (vtype !== "carousel" && vtype !== "ba") {
-      if (ideasIn.length) tp.shots = Array.from({ length: n }, (_, i) => ideasIn[i % ideasIn.length]);
+      if (ideasIn.length) {
+        tp.shots = Array.from({ length: n }, (_, i) => ideasIn[i % ideasIn.length]);
+        // Plan validé par le client : ce que montre chaque image (produits, personne)
+        const castIn = (tpIn as { cast?: unknown }).cast;
+        if (Array.isArray(castIn) && ideasIn.length >= n) tp.cast = Array.from({ length: n }, (_, i) => normalizeCast(castIn[i], b.noProduct ? [] : productIds));
+      }
       else if (tp.direction) {
         // Direction choisie : les prises de vue de la campagne en découlent toutes.
         // Avec une esquisse choisie, la première image EST cette esquisse en version finale : seules les suivantes sont à imaginer.
         const hero = !!b.pilot && n > 1 && sketchOk ? (b.sketchPath as string) : null;
-        const HERO_SHOT = "Image principale : l'esquisse que vous avez choisie, en version finale (même sujet, même pose, même cadrage).";
         try {
           const ideas = await withAiCtx({ sb, userId: user.id }, () => proposeIdeas(sb, { heroPath: hero, offset: hero ? 1 : 0, brief: prompt, n: hero ? n - 1 : n, type: vtype, productIds, productMode: productIds.length > 1 ? (["together", "split", "mix"].includes(b.productMode) ? b.productMode : "mix") : null, noProduct: !!b.noProduct, people: !b.noPeople, inspMode: "loose", inspirationPaths: [], analysis: "", textZone: vtype === "ad" ? tp.textZone : undefined, theme: tp.direction }));
           const rest = (k: number) => { const x = ideas[k % ideas.length]; return `${x.title} : ${x.idea}`; };

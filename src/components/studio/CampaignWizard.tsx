@@ -7,8 +7,9 @@ import { ImagePlus, Wand2, X } from "lucide-react";
 import { Btn, Card, INPUT, Label, Spinner } from "@/components/ui";
 import { api, apiJob, imgUrl, uploadImage, useSupabase } from "@/lib/client";
 import { FORMATS } from "@/types";
-import { TEXT_ZONES, BA_CHANGES, BA_ZONES, BA_INTENSITIES, BA_AGES, BA_SKINS, BA_STYLES, BA_LAYOUTS, CAROUSEL_STYLES, emptySlide, type Slide } from "@/lib/visualTypes";
+import { TEXT_ZONES, BA_CHANGES, BA_ZONES, BA_INTENSITIES, BA_AGES, BA_SKINS, BA_STYLES, BA_LAYOUTS, CAROUSEL_STYLES, HERO_SHOT, emptySlide, type Slide, type Cast } from "@/lib/visualTypes";
 import SlideCards from "./SlideCards";
+import CastPicker from "./CastPicker";
 
 interface Props {
   products: { id: string; name: string; missing: string[] }[];
@@ -22,17 +23,21 @@ export interface Prefill {
   brief?: string; vtype?: string; productIds?: string[]; productMode?: string; noProduct?: boolean; modelIds?: string[]; aiFace?: boolean;
   aspect?: string; count?: number; textZone?: string; inspMode?: string; inspirations?: string[];
   direction?: Dir; directionText?: string; sketchPath?: string;
+  shots?: string[]; cast?: (Cast | null)[];
   carouselStyle?: string; slides?: Slide[]; baChange?: string; baBefore?: string; baAfter?: string; pairs?: number;
 }
 type Dir = { title: string; concept: string; set: string; palette: string; light: string; attitude: string };
 type Sketch = { state: "loading" | "done" | "error"; path?: string };
+/** Une image du plan de campagne : son idée et ce qu'on y voit */
+type Shot = { text: string; cast: Cast };
 const TYPES = [["photo", "Shooting photo"], ["social", "Visuel réseaux"], ["ad", "Visuel pub"], ["carousel", "Carrousel"], ["ba", "Avant / après"], ["free", "Libre"]] as const;
 type Step = "setup" | "brief" | "direction" | "plan";
 const dirText = (d: Dir) => `${d.title}. ${d.concept} Décor et matières : ${d.set}. Couleurs : ${d.palette}. Lumière : ${d.light}. Attitude : ${d.attitude}.`;
 
 /**
- * Nouveau parcours : Produits → Brief → Direction (esquisses) → Image pilote. Rien n'est payé en haute qualité avant l'image pilote.
- * Carrousel : une étape de plus, le plan des slides (photo + textes), puis la couverture comme image pilote.
+ * Nouveau parcours : Produits → Brief → Direction (esquisses) → Plan → Image pilote. Rien n'est payé en haute qualité avant l'image pilote.
+ * Le plan décide image par image : l'idée, les produits visibles et la présence humaine (mannequin, mains seulement, personne).
+ * Carrousel : le plan des slides (photo + textes, slides « explication » sans photo), puis la couverture comme image pilote.
  * Avant / après : pas de direction (le portrait reste neutre) ; la photo « avant » est l'image pilote.
  */
 export default function CampaignWizard({ products, models, library, prefill }: Props) {
@@ -64,6 +69,10 @@ export default function CampaignWizard({ products, models, library, prefill }: P
   const [slides, setSlides] = useState<Slide[]>([]);
   const [planFor, setPlanFor] = useState("");
   const [planRework, setPlanRework] = useState("");
+  // Campagne : le plan image par image (la première est l'esquisse choisie quand il y en a une)
+  const [shots, setShots] = useState<Shot[]>([]);
+  const [heroCast, setHeroCast] = useState<Cast | null>(null);
+  const [shotBusy, setShotBusy] = useState<number | null>(null);
   // Avant / après
   const [baChange, setBaChange] = useState("taches");
   const [baBefore, setBaBefore] = useState("");
@@ -79,7 +88,7 @@ export default function CampaignWizard({ products, models, library, prefill }: P
   const [baMention, setBaMention] = useState(false);
   const isCar = vtype === "carousel";
   const isBa = vtype === "ba";
-  const flow: Step[] = isBa ? ["setup", "brief"] : isCar ? ["setup", "brief", "direction", "plan"] : ["setup", "brief", "direction"];
+  const flow: Step[] = isBa ? ["setup", "brief"] : ["setup", "brief", "direction", "plan"];
   // Personne : un de vos mannequins, un mannequin créé par l'IA (le même sur toute la campagne), ou personne
   const [aiFace, setAiFace] = useState(false);
   const noPeople = isBa ? false : modelIds.length === 0 && !aiFace;
@@ -121,7 +130,17 @@ export default function CampaignWizard({ products, models, library, prefill }: P
     if (p.textZone && TEXT_ZONES.some((z) => z.id === p!.textZone)) setTextZone(p.textZone);
     if (p.inspMode === "copy" || p.inspMode === "loose") setInspMode(p.inspMode);
     if (p.carouselStyle && CAROUSEL_STYLES.some((x) => x.id === p!.carouselStyle)) setCarouselStyle(p.carouselStyle);
-    if (p.slides?.length) { setSlides(p.slides); setSlideCount(Math.min(10, Math.max(3, p.slides.length))); setPlanFor(p.directionText ?? ""); }
+    if (p.slides?.length) {
+      // anciens plans sans « ce qu'on y voit » : premier produit, et le mannequin s'il y en a un
+      const person = mids.length || p.aiFace ? "model" as const : "none" as const;
+      setSlides(p.slides.map((x) => (x.layout === "text" || x.products ? x : { ...x, products: p!.noProduct ? [] : pids.slice(0, 1), person })));
+      setSlideCount(Math.min(10, Math.max(3, p.slides.length))); setPlanFor(p.directionText ?? "");
+    }
+    if (t !== "carousel" && t !== "ba" && p.shots?.length && Array.isArray(p.cast) && p.cast.length >= p.shots.length && p.cast.every(Boolean)) {
+      const hero = p.shots[0] === HERO_SHOT && !!p.sketchPath;
+      setShots(p.shots.slice(hero ? 1 : 0).map((text, i) => ({ text, cast: p!.cast![i + (hero ? 1 : 0)] as Cast })));
+      setHeroCast(hero ? (p.cast[0] as Cast) : null); setPlanFor(p.directionText ?? "");
+    }
     if (p.baChange && BA_CHANGES.some((x) => x.id === p!.baChange)) setBaChange(p.baChange);
     if (p.baBefore) setBaBefore(p.baBefore);
     if (p.baAfter) setBaAfter(p.baAfter);
@@ -218,40 +237,81 @@ export default function CampaignWizard({ products, models, library, prefill }: P
     setError(null); setBusy("plan");
     try {
       const r = await apiJob<{ slides: Slide[] }>(sb, "/api/shoots/slides", {
-        idea: brief, n: slides.length || slideCount, style: carouselStyle, productIds: ids, productMode, noProduct, people: !noPeople,
+        idea: brief, n: slides.length || slideCount, style: carouselStyle, productIds: ids, productMode, noProduct, people: !noPeople, free: true,
         direction: chosenText, feedback, previous: feedback ? slides : [],
       });
       setSlides(r.slides); setPlanFor(chosenText); setPlanRework("");
     } catch (e) { setError(e instanceof Error ? e.message : "Erreur"); }
     setBusy("");
   }
+  // L'esquisse de la direction choisie : elle devient la première image de la campagne
+  const chosenSketch = chosen !== null && dirs[chosen] ? sketches[dirs[chosen].title] : undefined;
+  const heroPath = () => (chosen !== null && dirs[chosen] ? chosenSketch?.path ?? null : keptSketch);
+  const avail = products.filter((p) => ids.includes(p.id)).map((p) => ({ id: p.id, name: p.name }));
+  const fit = (c: Cast): Cast => ({ products: c.products.filter((id) => ids.includes(id)), person: noPeople ? "none" : c.person });
+  const dfltCast = (): Cast => ({ products: ids.slice(0, 1), person: "none" });
+
+  // Campagne : le plan image par image, dans la direction choisie. Texte seul : quelques centimes.
+  async function proposeShots(feedback = "") {
+    setError(null); setBusy("plan");
+    try {
+      const hero = heroPath();
+      const total = Math.max(hero ? 2 : 1, shots.length ? shots.length + (heroCast ? 1 : 0) : count);
+      const r = await apiJob<{ ideas: { title: string; idea: string; cast?: Cast }[]; hero?: Cast | null }>(sb, "/api/shoots/ideas", {
+        ...common(), n: hero ? total - 1 : total, free: true, theme: chosenText, heroPath: hero, offset: hero ? 1 : 0, inspMode,
+        feedback, previous: feedback ? shots.map((x) => x.text) : [],
+      });
+      setShots(r.ideas.map((x) => ({ text: `${x.title} : ${x.idea}`, cast: x.cast ?? dfltCast() })));
+      setHeroCast(hero ? r.hero ?? { products: ids.slice(0, 2), person: noPeople ? "none" : "model" } : null);
+      setPlanFor(chosenText); setPlanRework("");
+    } catch (e) { setError(e instanceof Error ? e.message : "Erreur"); }
+    setBusy("");
+  }
+  async function otherShot(i: number) {
+    setError(null); setShotBusy(i);
+    try {
+      const r = await apiJob<{ ideas: { title: string; idea: string; cast?: Cast }[] }>(sb, "/api/shoots/ideas", {
+        ...common(), n: 1, free: true, theme: chosenText, heroPath: heroCast ? heroPath() : null, offset: i + 1, inspMode, avoid: shots.map((x) => x.text.slice(0, 200)),
+      });
+      const x = r.ideas[0];
+      if (x) setShots((all) => all.map((s, k) => (k === i ? { text: `${x.title} : ${x.idea}`, cast: x.cast ?? s.cast } : s)));
+    } catch (e) { setError(e instanceof Error ? e.message : "Erreur"); }
+    setShotBusy(null);
+  }
   function goPlan() {
     if (!chosenText.trim()) return setError("Choisissez d'abord une direction");
     setError(null); setStep("plan");
-    if (!slides.length) proposePlan();
+    if (isCar) { if (!slides.length) proposePlan(); }
+    else if (!shots.length && !heroCast) proposeShots();
   }
+  const nShots = shots.filter((x) => x.text.trim()).length + (heroCast ? 1 : 0);
   const photoSlides = slides.filter((x) => x.layout !== "text").length;
 
   async function launch() {
     if (!isBa && !chosenText.trim()) return setError("Choisissez d'abord une direction");
     if (isCar && photoSlides < 1) return setError("Il faut au moins une slide avec photo");
+    const planned = !isCar && !isBa;
+    if (planned && nShots < 1) return setError("Le plan est vide : ajoutez au moins une image");
     setError(null); setBusy("launch");
     try {
-      const d = chosen !== null ? dirs[chosen] : null;
+      const hp = heroPath();
+      const list = shots.filter((x) => x.text.trim());
+      const hero = planned && !!heroCast && !!hp;
       const r = await apiJob<{ shootId: string; imageIds: string[] }>(sb, "/api/shoots", {
         productId: productIds[0] ?? products[0]?.id, productIds, productMode, noProduct, modelIds, noPeople, modelMode: "split",
-        prompt: brief, aspect, size: "2K", variants: count, slideCount: slides.length, pairs, visualType: vtype, pilot: true, sketchPath: d ? sketches[d.title]?.path ?? null : keptSketch, conceptId,
+        prompt: brief, aspect, size: "2K", variants: planned ? list.length + (hero ? 1 : 0) : count, slideCount: slides.length, pairs, visualType: vtype, pilot: true, sketchPath: planned && !hero ? null : hp, conceptId,
         inspirationPaths: inspirations.map((x) => x.path), inspirationAnalyses: inspirations.filter((x) => x.state === "done").map((x) => ({ path: x.path, analysis: x.analysis, note: "" })),
         typeParams: isBa ? { inspMode, baChange, baBefore, baAfter, baZone, baIntensity, baAge, baSkin, baStyle, baLayout, baLabels, baMention }
-          : isCar ? { inspMode, direction: chosenText, carouselStyle, slides }
-          : { inspMode, direction: chosenText, textZone, socialStyle: "feed" },
+          : isCar ? { inspMode, direction: chosenText, carouselStyle, slides: slides.map((x) => (x.layout === "text" ? x : { ...x, ...fit({ products: x.products ?? [], person: x.person ?? "none" }) })) }
+          : { inspMode, direction: chosenText, textZone, socialStyle: "feed",
+              shots: [...(hero ? [HERO_SHOT] : []), ...list.map((x) => x.text)], cast: [...(hero ? [fit(heroCast!)] : []), ...list.map((x) => fit(x.cast))] },
       });
       sessionStorage.setItem(`run:${r.shootId}`, JSON.stringify(r.imageIds));
       router.push(`/shoots/${r.shootId}`);
     } catch (e) { setError(e instanceof Error ? e.message : "Erreur"); setBusy(""); }
   }
 
-  const steps = (isBa ? ["Réglages", "Brief", "Photo « avant »", "Avant / après"] : isCar ? ["Produits", "Brief", "Direction", "Plan des slides", "Slide de couverture", "Carrousel"] : ["Produits", "Brief", "Direction", "Image pilote", "Campagne"]).map((l, i) => `${i + 1}. ${l}`);
+  const steps = (isBa ? ["Réglages", "Brief", "Photo « avant »", "Avant / après"] : isCar ? ["Produits", "Brief", "Direction", "Plan des slides", "Slide de couverture", "Carrousel"] : ["Produits", "Brief", "Direction", "Plan des images", "Image pilote", "Campagne"]).map((l, i) => `${i + 1}. ${l}`);
   const at = flow.indexOf(step);
   const canNext1 = (noProduct || productIds.length > 0) && (!isBa || baChange !== "autre" || (!!baBefore.trim() && !!baAfter.trim()));
   const pendingInsp = inspirations.some((x) => x.state === "loading");
@@ -265,7 +325,7 @@ export default function CampaignWizard({ products, models, library, prefill }: P
               className={`px-3.5 py-2 rounded-full text-xs font-semibold border ${i < at ? "bg-[#0A0A0B] text-white border-[#0A0A0B]" : i === at ? "border-[#0A0A0B] text-[#0A0A0B] bg-white" : "border-[#E4E4E7] text-[#6B6B72] bg-white"}`}>{s}</button>
           ))}
         </div>
-        <span className="text-xs text-[#52525B]">{step === "setup" || step === "brief" ? "Rien de payé jusqu'ici" : step === "plan" ? "Le plan est du texte : quelques centimes. Aucune photo payée avant la couverture." : "Esquisses : quelques centimes. Aucune image en haute qualité payée avant le pilote."}</span>
+        <span className="text-xs text-[#52525B]">{step === "setup" || step === "brief" ? "Rien de payé jusqu'ici" : step === "plan" ? `Le plan est du texte : quelques centimes. Aucune photo payée avant ${isCar ? "la couverture" : "l'image pilote"}.` : "Esquisses : quelques centimes. Aucune image en haute qualité payée avant le pilote."}</span>
       </div>
       {error && <div className="p-3 rounded-xl bg-red-50 border border-red-100 text-sm text-red-700">{error}</div>}
       {source && step === "setup" && <div className="p-3 rounded-xl bg-[#EBF2FF] border border-[#C9D9F8] text-sm text-[#1F3F7A]">{source} Vérifiez les réglages, puis continuez : rien n&apos;est payé avant l&apos;image pilote.</div>}
@@ -340,7 +400,8 @@ export default function CampaignWizard({ products, models, library, prefill }: P
           )}
           {!isBa && (<>
           <div>
-            <Label>{isBa ? "Produit dans la photo" : "Produits (4 maximum)"}</Label>
+            <Label>Produits disponibles (4 maximum)</Label>
+            <p className="text-[12px] text-[#52525B] mb-2">Ici vous dites seulement ce qui <b>peut</b> apparaître. Le contenu se décide ensuite image par image, à l&apos;étape « Plan » : produit seul, avec une personne, mains seulement, texture sans produit{isCar ? ", ou slide d'explication sans photo" : ""}.</p>
             <div className="flex flex-wrap gap-2 mb-2">
               <button type="button" className={chip(!noProduct)} onClick={() => setNoProduct(false)}>Avec produit</button>
               <button type="button" className={chip(noProduct)} onClick={() => setNoProduct(true)}>Sans produit</button>
@@ -364,14 +425,10 @@ export default function CampaignWizard({ products, models, library, prefill }: P
             {!noProduct && products.some((p) => productIds.includes(p.id) && p.missing.length > 0) && (
               <p className="text-[12px] text-[#52525B] mt-2">Une fiche incomplète est la première cause d&apos;un produit trop gros ou d&apos;une mauvaise couleur. <Link href="/products" className="text-[#1F55BC] font-semibold">Compléter les fiches</Link></p>
             )}
-            {!noProduct && productIds.length > 1 && (
-              <div className="flex flex-wrap gap-2 mt-3">
-                {([["mix", "Chaque produit seul, puis ensemble"], ["split", "Un produit par image"], ["together", "Tous ensemble sur chaque image"]] as const).map(([k, l]) => <button key={k} type="button" className={chip(productMode === k)} onClick={() => setProductMode(k)}>{l}</button>)}
-              </div>
-            )}
+
           </div>
           <div>
-            <Label>Personne sur les photos</Label>
+            <Label>Personne disponible</Label>
             <div className="flex flex-wrap gap-2">
               {!isBa && <button type="button" className={chip(modelIds.length === 0 && !aiFace)} onClick={() => { setModelIds([]); setAiFace(false); }}>Sans personne</button>}
               <button type="button" className={chip(modelIds.length === 0 && (aiFace || isBa))} onClick={() => { setModelIds([]); setAiFace(true); }}>Mannequin créé par l&apos;IA</button>
@@ -379,7 +436,8 @@ export default function CampaignWizard({ products, models, library, prefill }: P
             </div>
             {modelIds.length === 0 && (aiFace || isBa) && <p className="text-[11px] text-[#6B6B72] mt-1.5">L&apos;IA invente un mannequin qui va avec la direction. Vous le voyez sur {isBa ? "la photo « avant »" : "l'esquisse puis sur l'image pilote"} : une fois validé, c&apos;est la même personne sur {isBa ? "la paire" : "toutes les images"}.</p>}
             {!isCar && !isBa && modelIds.length > 1 && <p className="text-[11px] text-[#6B6B72] mt-1.5">Les images alternent entre vos {modelIds.length} mannequins. L&apos;esquisse et l&apos;image pilote montrent le premier choisi ({models.find((m) => m.id === modelIds[0])?.name}).</p>}
-            {isCar && <p className="text-[11px] text-[#6B6B72] mt-1.5">Un carrousel garde le même mannequin sur toutes les slides.</p>}
+            {isCar && <p className="text-[11px] text-[#6B6B72] mt-1.5">Un carrousel garde le même mannequin sur toutes les slides où il apparaît.</p>}
+            {!noPeople && <p className="text-[11px] text-[#6B6B72] mt-1.5">Elle n&apos;apparaît que sur les images où vous la voulez (étape « Plan »).</p>}
             {isBa && <p className="text-[11px] text-[#6B6B72] mt-1.5">Chaque paire avant/après garde la même personne. Avec plusieurs mannequins, chaque paire a le sien.</p>}
           </div>
           </>)}
@@ -532,20 +590,77 @@ export default function CampaignWizard({ products, models, library, prefill }: P
           )}
           <div className="flex flex-wrap justify-between gap-2">
             <Btn variant="ghost" onClick={() => setStep("brief")}>Retour</Btn>
-            {isCar
-              ? <Btn onClick={goPlan} disabled={busy !== "" || !chosenText.trim()}>Continuer : le plan des slides</Btn>
-              : <Btn onClick={launch} disabled={busy !== "" || !chosenText.trim()}>{busy === "launch" ? <><Spinner className="border-white/40 border-t-white" /> Préparation de la campagne…</> : "Créer l'image pilote (1 image payante)"}</Btn>}
+            <Btn onClick={goPlan} disabled={busy !== "" || !chosenText.trim() || chosenSketch?.state === "loading"}>{chosenSketch?.state === "loading" ? "Esquisse en cours…" : isCar ? "Continuer : le plan des slides" : "Continuer : le plan des images"}</Btn>
           </div>
-          <p className="text-[11px] text-[#6B6B72]">{isCar ? "Le plan des slides (photos et textes) est écrit dans cette direction. Rien n'est payé en haute qualité à cette étape." : `Une seule image est générée en haute qualité. Vous la validez, puis les ${count - 1} autres sont créées à partir d'elle.`}</p>
+          <p className="text-[11px] text-[#6B6B72]">{isCar ? "Le plan des slides (photos et textes) est écrit dans cette direction. Rien n'est payé en haute qualité à cette étape." : "Le plan (l'idée de chaque image et ce qu'on y voit) est écrit dans cette direction. Vous le lisez et le corrigez avant de payer la moindre image."}</p>
         </Card>
       )}
 
-      {step === "plan" && (
+      {step === "plan" && !isCar && (
+        <Card className="p-5 space-y-4">
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div className="max-w-2xl">
+              <h2 className="text-lg font-semibold">Le plan de la campagne</h2>
+              <p className="text-sm text-[#52525B]">Image par image : l&apos;idée, et ce qu&apos;on y voit. Vous pouvez tout mélanger : produit seul, produit avec une personne, mains seulement, texture ou ambiance sans produit. Tout est modifiable avant de payer.</p>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <Btn size="sm" variant="ghost" disabled={busy !== "" || nShots >= 12} onClick={() => setShots([...shots, { text: "", cast: dfltCast() }])}>+ 1 image</Btn>
+              <Btn size="sm" variant="ghost" onClick={() => proposeShots()} disabled={busy !== ""}>{busy === "plan" ? <Spinner /> : <Wand2 size={13} />} Refaire le plan</Btn>
+            </div>
+          </div>
+          {busy === "plan" && <p className="text-sm text-[#52525B] flex items-center gap-2"><Spinner /> L&apos;IA écrit le plan dans la direction choisie (environ 30 secondes)…</p>}
+          {(shots.length > 0 || heroCast) && planFor !== chosenText && busy !== "plan" && (
+            <p className="text-[12px] text-[#7A4B00] bg-[#FFF4D6] rounded-xl px-3 py-2">La direction a changé depuis ce plan. Cliquez sur « Refaire le plan » pour le réécrire (vos modifications seront remplacées).</p>
+          )}
+          <div className="space-y-2">
+            {heroCast && (
+              <div className="rounded-2xl border border-[#C9D9F8] bg-[#EBF2FF] p-3 flex gap-3 items-start">
+                {heroPath() && /* eslint-disable-next-line @next/next/no-img-element */ <img src={imgUrl(heroPath()!)} alt="Esquisse choisie" className="w-16 aspect-[4/5] object-cover rounded-lg shrink-0" />}
+                <div className="space-y-2 min-w-0">
+                  <p className="text-xs"><b>Image 1 · image pilote.</b> C&apos;est l&apos;esquisse que vous avez choisie, en version finale (même sujet, même cadrage).</p>
+                  <CastPicker name="image 1" products={avail} canPerson={!noPeople} value={fit(heroCast)} onChange={setHeroCast} />
+                </div>
+              </div>
+            )}
+            {shots.map((x, i) => {
+              const k = i + (heroCast ? 2 : 1);
+              return (
+                <div key={i} className="rounded-2xl border border-[#E4E4E7] bg-white p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-bold">Image {k}</span>
+                    <div className="flex items-center gap-1.5">
+                      <Btn size="sm" variant="ghost" disabled={busy !== "" || shotBusy !== null} onClick={() => otherShot(i)}>{shotBusy === i ? <Spinner /> : <Wand2 size={13} />} Autre idée</Btn>
+                      <button type="button" aria-label={`Retirer l'image ${k}`} disabled={busy !== "" || nShots <= 1 || (!!heroCast && shots.length <= 1)} onClick={() => setShots(shots.filter((_, j) => j !== i))} className="w-8 h-8 rounded-full border border-[#E4E4E7] flex items-center justify-center text-[#52525B] disabled:opacity-40"><X size={13} /></button>
+                    </div>
+                  </div>
+                  <textarea className={INPUT + " min-h-[72px] !text-[13px]"} value={x.text} aria-label={`Idée de l'image ${k}`} placeholder="Décrivez l'image : ce qu'on voit, le cadrage, le décor"
+                    onChange={(e) => { const v = e.target.value; setShots((all) => all.map((s, j) => (j === i ? { ...s, text: v } : s))); }} />
+                  <CastPicker name={`image ${k}`} products={avail} canPerson={!noPeople} value={fit(x.cast)} onChange={(c) => setShots((all) => all.map((s, j) => (j === i ? { ...s, cast: c } : s)))} />
+                </div>
+              );
+            })}
+          </div>
+          {shots.length > 0 && (
+            <div className="flex flex-wrap gap-2 items-center">
+              <input className={INPUT + " flex-1 min-w-[240px]"} value={planRework} onChange={(e) => setPlanRework(e.target.value)} aria-label="Retravailler le plan" placeholder="Retravailler : ex. plus d'images sans produit, une image de texture, la 3 avec les mains seulement"
+                onKeyDown={(e) => { if (e.key === "Enter" && planRework.trim() && busy === "") proposeShots(planRework); }} />
+              <Btn size="sm" variant="ghost" onClick={() => proposeShots(planRework)} disabled={busy !== "" || !planRework.trim()}>Ajuster le plan</Btn>
+            </div>
+          )}
+          <div className="flex flex-wrap justify-between gap-2">
+            <Btn variant="ghost" onClick={() => setStep("direction")}>Retour</Btn>
+            <Btn onClick={launch} disabled={busy !== "" || shotBusy !== null || nShots < 1}>{busy === "launch" ? <><Spinner className="border-white/40 border-t-white" /> Préparation de la campagne…</> : "Créer l'image pilote (1 image payante)"}</Btn>
+          </div>
+          {nShots > 0 && <p className="text-[11px] text-[#6B6B72]">{nShots} image{nShots > 1 ? "s" : ""} (environ 0,20 € chacune). Une seule est générée d&apos;abord : l&apos;image pilote. Vous la validez, puis les autres sont créées dans le même univers.</p>}
+        </Card>
+      )}
+
+      {step === "plan" && isCar && (
         <Card className="p-5 space-y-4">
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div className="max-w-2xl">
               <h2 className="text-lg font-semibold">Le plan du carrousel</h2>
-              <p className="text-sm text-[#52525B]">Pour chaque slide : la photo à créer, le titre et le petit texte. Tout est modifiable. Les photos sortent sans texte ; les textes sont posés ensuite, exactement comme écrits ici, avec « Habiller le carrousel ».</p>
+              <p className="text-sm text-[#52525B]">Pour chaque slide : la photo à créer, ce qu&apos;on y voit, le titre et le texte. Une slide « explication » n&apos;a pas de photo : juste un titre et quelques points. Tout est modifiable. Les photos sortent sans texte ; les textes sont posés ensuite, exactement comme écrits ici, avec « Habiller le carrousel ».</p>
             </div>
             <div className="flex items-center gap-1.5">
               <Btn size="sm" variant="ghost" disabled={busy !== "" || slides.length <= 3} onClick={() => setSlides(slides.slice(0, -1))}>− 1 slide</Btn>
@@ -557,7 +672,7 @@ export default function CampaignWizard({ products, models, library, prefill }: P
           {slides.length > 0 && planFor !== chosenText && busy !== "plan" && (
             <p className="text-[12px] text-[#7A4B00] bg-[#FFF4D6] rounded-xl px-3 py-2">La direction a changé depuis ce plan : les photos décrites ici correspondent à l&apos;ancienne. Cliquez sur « Refaire le plan » pour les réécrire (vos textes modifiés seront remplacés).</p>
           )}
-          {slides.length > 0 && <SlideCards slides={slides} onChange={setSlides} />}
+          {slides.length > 0 && <SlideCards slides={slides} onChange={setSlides} products={avail} canPerson={!noPeople} />}
           {slides.length > 0 && (
             <div className="flex flex-wrap gap-2 items-center">
               <input className={INPUT + " flex-1 min-w-[240px]"} value={planRework} onChange={(e) => setPlanRework(e.target.value)} aria-label="Retravailler le plan" placeholder="Retravailler : ex. textes plus courts, ton plus direct, la slide 3 sur la texture"

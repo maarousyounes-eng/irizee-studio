@@ -25,12 +25,14 @@ async function zoneLight(path: string, y0: number, y1: number) {
 }
 
 /** Hauteur approximative d'un texte, en % de la hauteur d'une image 4:5 (unités de l'éditeur). */
-const textH = (text: string, size: number) => Math.ceil(Math.max(1, text.length) / Math.max(8, Math.floor(400 / (size * 0.52)))) * size * 1.12 / 6;
+const textH = (text: string, size: number) => text.split("\n").reduce((n, line) => n + Math.ceil(Math.max(1, line.length) / Math.max(8, Math.floor(400 / (size * 0.52)))), 0) * size * 1.12 / 6;
 
 function placeText(s: Slide, key: string, color: string, cover: boolean): AdEl[] {
-  const tSize = cover ? 44 : 32, bSize = 17;
+  // slide « explication » (sans photo) : le texte est le sujet, il est plus grand
+  const explain = s.layout === "text";
+  const tSize = cover ? 44 : explain ? 36 : 32, bSize = explain ? 21 : 17;
   const tH = s.title ? textH(s.title, tSize) : 0, bH = s.body ? textH(s.body, bSize) : 0;
-  const gap = s.title && s.body ? 2.5 : 0;
+  const gap = s.title && s.body ? (explain ? 4 : 2.5) : 0;
   const total = tH + gap + bH;
   const y0 = s.zone === "bottom" ? Math.max(4, 92 - total) : s.zone === "center" ? Math.max(4, 50 - total / 2) : 7;
   const out: AdEl[] = [];

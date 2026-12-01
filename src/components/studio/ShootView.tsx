@@ -8,14 +8,17 @@ import { Badge, Btn, Card, INPUT, Label, Lightbox, Modal, Spinner } from "@/comp
 import Comments from "./Comments";
 import CorrectionModal, { type NoteZone } from "./CorrectionModal";
 import CropModal from "./CropModal";
+import CastPicker from "./CastPicker";
 import { api, apiJob, signUrls, useSignedUrls, usePipeline, useSupabase } from "@/lib/client";
 import { FORMATS, FORMAT_PACKS, type ImageRow, type Role } from "@/types";
-import { imageLabel, normalizeSlides, typeName } from "@/lib/visualTypes";
+import { imageLabel, normalizeSlides, normalizeCast, typeName, type Cast } from "@/lib/visualTypes";
 import { carouselToItems } from "@/components/ads3/fromCarousel";
 
 interface Props {
   shoot: { id: string; prompt: string; aspect: string; product_id: string; created_by: string; created_at: string; analysis: string | null; inspiration_paths: string[]; engine: string; size: string; no_people?: boolean; visual_type?: string | null; type_params?: { slides?: unknown; shots?: string[]; direction?: string; pilot?: string; count?: number } | null };
   productName: string;
+  /** Les produits de la campagne : chaque image peut en montrer certains, ou aucun */
+  castProducts?: { id: string; name: string }[];
   modelNames: string[];
   me: { id: string; name: string; role: Role };
   initialImages: ImageRow[];
@@ -33,7 +36,7 @@ const REVIEW: Record<string, { label: string; tone: "gray" | "blue" | "green" | 
   rejected: { label: "Refusée", tone: "red" },
 };
 
-export default function ShootView({ shoot, productName, modelNames, me, initialImages }: Props) {
+export default function ShootView({ shoot, productName, castProducts = [], modelNames, me, initialImages }: Props) {
   const sb = useSupabase();
   const router = useRouter();
   const isStaff = me.role !== "creator";
@@ -98,10 +101,24 @@ export default function ShootView({ shoot, productName, modelNames, me, initialI
   const [ideaHint, setIdeaHint] = useState("");
   const [ideaText, setIdeaText] = useState("");
   const [ideaBusy, setIdeaBusy] = useState<"" | "propose" | "create">("");
+  // Ce qu'on voit sur la nouvelle image (produits, personne) : repris de l'image d'origine, modifiable
+  const [ideaCast, setIdeaCast] = useState<Cast | null>(null);
+  const [ideaCastSet, setIdeaCastSet] = useState(false);
+  const sp = shoot as unknown as { no_people?: boolean; no_product?: boolean };
+  const canPerson = !sp.no_people;
+  function openIdea(img: ImageRow) {
+    const tp = (shoot.type_params ?? {}) as { cast?: unknown[]; slides?: unknown };
+    const slide = shoot.visual_type === "carousel" ? normalizeSlides(tp.slides)[img.variant_index] : null;
+    const known = normalizeCast((img.params as { cast?: unknown } | null)?.cast ?? tp.cast?.[img.variant_index] ?? (slide?.products || slide?.person ? { products: slide.products ?? [], person: slide.person ?? "none" } : null));
+    setIdeaCast(known ?? { products: castProducts.slice(0, 1).map((p) => p.id), person: canPerson ? "model" : "none" });
+    setIdeaCastSet(!!known);
+    setIdeaFor(img); setIdeaHint(""); setIdeaText("");
+  }
+  const ideaCastBody = () => (ideaCastSet && ideaCast ? { cast: ideaCast } : {});
   async function proposeIdea(hint?: string) {
     if (!ideaFor) return;
     setIdeaBusy("propose");
-    try { const r = await api<{ idea: string }>(`/api/images/${ideaFor.id}/idea`, { action: "propose", hint: hint ?? ideaHint }); setIdeaText(r.idea); }
+    try { const r = await api<{ idea: string }>(`/api/images/${ideaFor.id}/idea`, { action: "propose", hint: hint ?? ideaHint, ...ideaCastBody() }); setIdeaText(r.idea); }
     catch (e) { flash(e instanceof Error ? e.message : "Erreur"); }
     setIdeaBusy("");
   }
@@ -109,7 +126,7 @@ export default function ShootView({ shoot, productName, modelNames, me, initialI
     if (!ideaFor || !ideaText.trim()) return;
     setIdeaBusy("create");
     try {
-      const r = await api<{ imageId: string }>(`/api/images/${ideaFor.id}/idea`, { action: "create", idea: ideaText });
+      const r = await api<{ imageId: string }>(`/api/images/${ideaFor.id}/idea`, { action: "create", idea: ideaText, ...ideaCastBody() });
       setIdeaFor(null); await load(); run([r.imageId]);
       flash("Nouvelle idée lancée : l'image arrive dans quelques instants");
     } catch (e) { flash(e instanceof Error ? e.message : "Erreur"); }
@@ -566,7 +583,7 @@ export default function ShootView({ shoot, productName, modelNames, me, initialI
                           <Btn size="sm" variant="ghost" onClick={() => remount(img, { mention: !img.params?.mention })}>{img.params?.mention ? "Sans « Illustration »" : "Mention « Illustration »"}</Btn>
                         </>
                       ) : <Btn size="sm" variant="ghost" onClick={() => setFix(img.id)}><Pencil size={12} /> Corriger</Btn>}
-                      {img.kind !== "format" && shoot.visual_type !== "ba" && <Btn size="sm" variant="ghost" onClick={() => { setIdeaFor(img); setIdeaHint(""); setIdeaText(""); }} title="Une autre idée de photo pour cette image"><Lightbulb size={12} /> Autre idée</Btn>}
+                      {img.kind !== "format" && shoot.visual_type !== "ba" && <Btn size="sm" variant="ghost" onClick={() => openIdea(img)} title="Une autre idée de photo pour cette image"><Lightbulb size={12} /> Autre idée</Btn>}
                       {img.kind === "correction" && img.params?.n > 1 && !img.params?.archived && <Btn size="sm" onClick={() => { archiveGroup(img); flash("Proposition gardée, les autres sont écartées"); }}><Check size={12} /> Garder celle-ci</Btn>}
                       {img.kind === "format" && !img.params?.composite && !img.params?.archived && <Btn size="sm" variant="ghost" onClick={() => retryFormat(img)} title="Refait cette déclinaison depuis la même image"><RotateCcw size={12} /> Réessayer</Btn>}
                       {img.kind === "correction" && !img.params?.archived && <Btn size="sm" variant="ghost" onClick={() => retryFix(img)} title="Relance en tenant compte de ce qui n'a pas marché"><RotateCcw size={12} /> Réessayer</Btn>}
@@ -643,6 +660,9 @@ export default function ShootView({ shoot, productName, modelNames, me, initialI
       {ideaFor && (
         <Modal title={`Autre idée${imageLabel(shoot.visual_type, ideaFor.variant_index) ? ` · ${imageLabel(shoot.visual_type, ideaFor.variant_index)}` : ""}`} onClose={() => setIdeaFor(null)}>
           <div className="space-y-3">
+            {ideaCast && (castProducts.length > 0 || canPerson) && (
+              <CastPicker name="nouvelle image" products={sp.no_product ? [] : castProducts} canPerson={canPerson} value={ideaCast} onChange={(c) => { setIdeaCast(c); setIdeaCastSet(true); }} />
+            )}
             <div>
               <Label>Une envie pour la nouvelle idée ? (facultatif)</Label>
               <input className={INPUT} value={ideaHint} onChange={(e) => setIdeaHint(e.target.value)} placeholder="Ex : plutôt une main qui étale le masque, fond bleu cobalt" />
@@ -659,7 +679,7 @@ export default function ShootView({ shoot, productName, modelNames, me, initialI
                 <textarea className={INPUT + " min-h-[90px]"} value={ideaText} onChange={(e) => setIdeaText(e.target.value)} />
               </div>
             )}
-            <p className="text-[11px] text-[#6B6B72]">Vous pouvez aussi écrire votre propre idée directement. La nouvelle image garde le même brief, le même produit, le même mannequin et la même place{shoot.visual_type === "carousel" ? " dans le carrousel (avec les mêmes textes)" : ""}. L&apos;ancienne image reste visible.</p>
+            <p className="text-[11px] text-[#6B6B72]">Vous pouvez aussi écrire votre propre idée directement. La nouvelle image garde le même brief et la même place{shoot.visual_type === "carousel" ? " dans le carrousel (avec les mêmes textes)" : ""}. L&apos;ancienne image reste visible.</p>
             {!ideaText && <button type="button" className="text-xs text-[#2B6EE8] font-semibold" onClick={() => setIdeaText(" ")}>Écrire mon idée moi-même</button>}
             <div className="flex gap-2">
               <Btn onClick={createIdea} disabled={!!ideaBusy || !ideaText.trim()}>{ideaBusy === "create" ? <Spinner className="border-white/40 border-t-white" /> : null} Générer cette idée (1 image payante)</Btn>

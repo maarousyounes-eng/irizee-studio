@@ -19,6 +19,7 @@ export async function POST(req: Request) {
         direction: b.direction ? String(b.direction).slice(0, 1200) : undefined,
         feedback: b.feedback ? String(b.feedback).slice(0, 800) : undefined,
         previous: b.feedback ? normalizeSlides(b.previous) : undefined,
+        free: !!b.free,
       }));
       return { slides };
     });

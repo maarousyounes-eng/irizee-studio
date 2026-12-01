@@ -2,6 +2,21 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { MODELS, gemini, imgPart, firstText, parseJson, type Part } from "./gemini";
 import { briefPrompt, conceptsPrompt, directionsPrompt, ideasPrompt } from "./prompts";
 import { brandRules, brandTaste, download, loadProduct, productPlan } from "./generation";
+import type { Cast, CastPerson } from "./visualTypes";
+
+/** Noms de produits rendus par l'IA → identifiants (tolérant : casse, nom partiel) */
+export function namesToIds(raw: unknown, prods: { id: string; name: string }[]): string[] {
+  const norm = (x: string) => x.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+  const out: string[] = [];
+  for (const x of Array.isArray(raw) ? raw : []) {
+    const n = norm(String(x ?? ""));
+    if (!n) continue;
+    const hit = prods.find((p) => norm(p.name) === n) ?? prods.find((p) => norm(p.name).includes(n) || n.includes(norm(p.name)));
+    if (hit && !out.includes(hit.id)) out.push(hit.id);
+  }
+  return out;
+}
+export const castPerson = (x: unknown, model: boolean): CastPerson => (!model ? "none" : x === "model" || x === "hands" ? x : "none");
 
 const tasteText = (t: { love: string; hate: string }) => [t.love ? `loves: ${t.love.replace(/\n+/g, "; ")}` : "", t.hate ? `refuses: ${t.hate.replace(/\n+/g, "; ")}` : ""].filter(Boolean).join(" · ");
 
@@ -14,7 +29,11 @@ export async function proposeIdeas(sb: SupabaseClient, a: {
   inspMode: "copy" | "loose"; inspirationPaths: string[]; analysis: string; avoid?: string[]; theme?: string; textZone?: string; oneCampaign?: boolean;
   /** Première image déjà décidée (l'esquisse choisie) : les idées écrites sont celles des images suivantes */
   heroPath?: string | null; offset?: number;
-}): Promise<{ title: string; idea: string }[]> {
+  /** Plan libre : l'IA décide image par image quels produits et quelle présence humaine (parmi ce qui est disponible) */
+  free?: boolean; feedback?: string; previous?: string;
+  /** Plan libre avec une première image déjà décidée : ce que cette image montre (lu sur l'esquisse) */
+  onHero?: (c: Cast) => void;
+}): Promise<{ title: string; idea: string; cast?: Cast }[]> {
   const n = Math.min(12, Math.max(1, a.n));
   const prods = a.noProduct ? [] : (await Promise.all(a.productIds.slice(0, 4).map((id) => loadProduct(sb, id).catch(() => null)))).filter(Boolean);
   const names = new Map(prods.map((x) => [x!.product.id, x!.product.name]));
@@ -29,10 +48,16 @@ export async function proposeIdeas(sb: SupabaseClient, a: {
   const rules = [...(await brandRules(sb)), ...prods.flatMap((x) => x!.product.rules ?? [])];
   const insp = (await Promise.all(a.inspirationPaths.slice(0, 4).map((p) => download(sb, p).catch(() => null)))).filter(Boolean) as { buf: Buffer; mime: string }[];
   const hero = a.heroPath ? await download(sb, a.heroPath).catch(() => null) : null;
-  const parts: Part[] = [{ text: ideasPrompt({ brief: a.brief, n, type: a.type, perImage, products, rules, people: a.people, inspMode: a.inspMode, nInsp: insp.length, analysis: a.analysis, avoid: a.avoid ?? [], theme: a.theme, textZone: a.textZone, oneCampaign: a.oneCampaign, taste: tasteText(await brandTaste(sb)), hero: !!hero }) }, ...insp.map((i) => imgPart(i.buf, i.mime)), ...(hero ? [imgPart(hero.buf, hero.mime)] : [])];
+  const parts: Part[] = [{ text: ideasPrompt({ brief: a.brief, n, type: a.type, perImage, products, rules, people: a.people, inspMode: a.inspMode, nInsp: insp.length, analysis: a.analysis, avoid: a.avoid ?? [], theme: a.theme, textZone: a.textZone, oneCampaign: a.oneCampaign, taste: tasteText(await brandTaste(sb)), hero: !!hero, free: a.free ? { products: prods.map((x) => x!.product.name), model: a.people } : undefined, feedback: a.feedback, previous: a.previous }) }, ...insp.map((i) => imgPart(i.buf, i.mime)), ...(hero ? [imgPart(hero.buf, hero.mime)] : [])];
   const r = await gemini(MODELS.vision, parts, { purpose: "idées de shooting", json: true, timeoutMs: 75_000 });
-  const raw = parseJson<{ ideas?: { title?: unknown; idea?: unknown }[] }>(firstText(r));
-  return (raw.ideas ?? []).map((x) => ({ title: String(x.title ?? "").trim().slice(0, 60), idea: String(x.idea ?? "").trim().slice(0, 600) })).filter((x) => x.idea).slice(0, n);
+  const raw = parseJson<{ ideas?: { title?: unknown; idea?: unknown; products?: unknown; person?: unknown }[] }>(firstText(r));
+  const list = prods.map((x) => ({ id: x!.product.id, name: x!.product.name }));
+  const h = (raw as { hero?: { products?: unknown; person?: unknown } }).hero;
+  if (a.free && hero && h && a.onHero) a.onHero({ products: namesToIds(h.products, list), person: castPerson(h.person, a.people) });
+  return (raw.ideas ?? []).map((x) => ({
+    title: String(x.title ?? "").trim().slice(0, 60), idea: String(x.idea ?? "").trim().slice(0, 600),
+    ...(a.free ? { cast: { products: namesToIds(x.products, list), person: castPerson(x.person, a.people) } } : {}),
+  })).filter((x) => x.idea).slice(0, n);
 }
 
 /** « Améliorer ma consigne » : un brief structuré à partir de la demande du client. */

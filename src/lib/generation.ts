@@ -2,7 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { MODELS, gemini, imgPart, firstImage, firstText, noImageReason, parseJson, withAiCtx, type Part } from "./gemini";
 import sharp from "sharp";
 import { textZoneLine, maskEditPrompt, wantsPhoneUi, baAfterPrompt, baBeforePrompt, typeLine, REALISM_NATURAL, buildPrompt, correctionPrompt, qcPromptNoProduct, sizeLine, formatPrompt, interpretPrompt, localEditPrompt, LOCATE_PRODUCT_PROMPT, READ_LABEL_PROMPT, qcPrompt, variationHint } from "./prompts";
-import { normalizeSlides, type TypeParams } from "./visualTypes";
+import { normalizeSlides, normalizeCast, type Cast, type TypeParams } from "./visualTypes";
 import { cropTo, cropWindow, type Box } from "./framing";
 import { ensurePilotLook } from "./pilot";
 import { factCheck } from "./facts";
@@ -309,6 +309,20 @@ async function latestVersion(sb: SupabaseClient, shootId: string, variantIndex: 
 }
 const latestVersionPath = async (sb: SupabaseClient, shootId: string, variantIndex: number) => (await latestVersion(sb, shootId, variantIndex))?.path ?? null;
 
+/**
+ * Ce que montre CETTE image : produits et présence humaine, décidés image par image (plan de la campagne, ou « Autre idée »).
+ * null = ancien fonctionnement (réglage unique du shooting).
+ */
+export function imageCast(shoot: { type_params?: unknown; visual_type?: string | null; product_id: string; product_ids?: string[] | null; no_product?: boolean | null; no_people?: boolean | null }, image: { variant_index: number; params?: unknown }): Cast | null {
+  const tp = (shoot.type_params ?? {}) as TypeParams;
+  const allowed = shoot.no_product ? [] : (shoot.product_ids?.length ? shoot.product_ids : [shoot.product_id]).filter(Boolean) as string[];
+  const fromSlide = String(shoot.visual_type) === "carousel" ? normalizeSlides(tp.slides)[image.variant_index] : null;
+  const raw = (image.params as { cast?: unknown } | null)?.cast ?? tp.cast?.[image.variant_index] ?? (fromSlide && (fromSlide.products || fromSlide.person) ? { products: fromSlide.products ?? [], person: fromSlide.person ?? "none" } : null);
+  const c = normalizeCast(raw, allowed);
+  if (!c) return null;
+  return { products: c.products, person: shoot.no_people ? "none" : c.person };
+}
+
 export const generateImage = (sb: SupabaseClient, image: ImageRow, userId: string, signal?: AbortSignal) =>
   withAiCtx({ sb, userId, shootId: image.shoot_id, imageId: image.id }, () => generateImageInner(sb, image, userId, signal));
 
@@ -317,8 +331,12 @@ async function generateImageInner(sb: SupabaseClient, image: ImageRow, userId: s
   const left = () => Math.max(25_000, Math.min(200_000, 240_000 - (Date.now() - t0))); // Vercel coupe à 300 s : budget de 240 s
   const { data: shoot } = await sb.from("shoots").select("*").eq("id", image.shoot_id).single();
   if (!shoot) throw new Error("Shooting introuvable");
-  const plan = productPlan(shoot, image);
-  const noProduct = !!shoot.no_product;
+  // Contenu de CETTE image (produits, personne) : décidé par son idée. Sans plan (anciens shootings) : réglage unique du shooting.
+  const cast = imageCast(shoot, image);
+  const plan = cast ? { mainId: cast.products[0] ?? shoot.product_id, otherIds: cast.products.slice(1, 4), slots: 1 } : productPlan(shoot, image);
+  const noProduct = cast ? cast.products.length === 0 : !!shoot.no_product;
+  const noPeople = cast ? cast.person === "none" : !!shoot.no_people;
+  const handsOnly = cast?.person === "hands";
   const loaded = await loadProduct(sb, plan.mainId);
   // Image sans produit : aucun packshot, aucune consigne produit (sinon le modèle l'ajouterait)
   const product: Product = noProduct ? { ...loaded.product, texts: [], look: "", real_size: "", rules: ["There is NO product in this image: never add any bottle, tube, jar, packaging, brand name or logo."] } : loaded.product;
@@ -390,7 +408,8 @@ async function generateImageInner(sb: SupabaseClient, image: ImageRow, userId: s
       const modelRefs: { buf: Buffer; mime: string }[] = [];
       const descs: string[] = [];
       const together = shoot.model_mode === "together" && (shoot.model_ids ?? []).length > 1;
-      const ids: string[] = shoot.no_people ? [] : together ? (shoot.model_ids as string[]).slice(0, 3) : [((image as any).model_id ?? shoot.model_id) as string].filter(Boolean);
+      // mains seulement : pas de photo du mannequin (son visage ne doit pas apparaître), la carnation est donnée en texte
+      const ids: string[] = noPeople || handsOnly ? [] : together ? (shoot.model_ids as string[]).slice(0, 3) : [((image as any).model_id ?? shoot.model_id) as string].filter(Boolean);
       for (const mid of ids) {
         const { data: m } = await sb.from("models").select("name, path, description").eq("id", mid).single();
         if (m?.path) { modelRefs.push(await download(sb, m.path)); if (m.description) descs.push(together ? `${m.name}: ${m.description}` : m.description); }
@@ -408,11 +427,11 @@ async function generateImageInner(sb: SupabaseClient, image: ImageRow, userId: s
         if (!pil) return;
         const t = await ensurePilotLook(sb, shoot, pil);
         // mannequin créé par l'IA : il faut son visage ; sans lui (ou sans description), on revient à la photo pilote entière
-        const aiPerson = !modelRefs.length && !shoot.no_people;
+        const aiPerson = !modelRefs.length && !noPeople && !handsOnly;
         const face = aiPerson && t.pilot_face_path ? await download(sb, t.pilot_face_path).catch(() => null) : null;
         if (t.pilot_look && (!aiPerson || face)) {
           look = t.pilot_look;
-          if (face) { modelRefs.push(face); descs.push("a fictional model created for this campaign; the MODEL REFERENCE is a crop of the approved pilot image showing her"); }
+          if (face) { modelRefs.push(face); descs.push("a fictional model created for this campaign; the MODEL REFERENCE is a photo of her taken for this campaign (her face only: ignore its background and framing)"); }
         } else { series = await download(sb, pil).catch(() => null); seriesMode = vtype === "carousel" ? "carousel" : "campaign"; }
       };
       if (campaign && image.variant_index > 0) {
@@ -439,13 +458,13 @@ async function generateImageInner(sb: SupabaseClient, image: ImageRow, userId: s
       // Image pilote : c'est l'esquisse choisie par le client, en version finale (jamais une autre prise de vue)
       const heroShot = seriesMode === "sketch" ? "The finished photograph of the CHOSEN SKETCH: the same subject, the same pose and gesture, the same framing and composition, the same set and light, now real and precise (the product exactly as its packshot, at its real size)." : null;
       // Mannequin créé par l'IA : une seule et même personne sur toute la série (celle de l'esquisse, puis du pilote ou de la couverture)
-      const sameAi = !modelRefs.length && !shoot.no_people && seriesMode
+      const sameAi = !modelRefs.length && !noPeople && !handsOnly && seriesMode
         ? `The human model: exactly the same fictional person as in the ${seriesMode === "campaign" ? "PILOT IMAGE" : seriesMode === "carousel" ? "SERIES REFERENCE" : "CHOSEN SKETCH"} (same face, skin tone, hair colour and hairstyle), shown as a real person with real skin.`
         : null;
       // Avant / après avec un mannequin créé par l'IA : un casting dans le style des mannequins de la marque
       // (sinon la consigne décrivait toujours la même personne générique, sans rapport avec la marque)
       let casting: string | null = null;
-      if (vtype === "ba" && !modelRefs.length && !shoot.no_people) {
+      if (vtype === "ba" && !modelRefs.length && !noPeople) {
         // Brief laissé vide (texte par défaut) : une personne naturelle, sans type imposé. Sinon : la personne décrite par le client, telle quelle.
         const noBrief = /^(Portrait beauté naturel, de face\.|Natural beauty portrait\.)$/.test(String(shoot.prompt ?? "").trim());
         casting = noBrief
@@ -456,7 +475,14 @@ async function generateImageInner(sb: SupabaseClient, image: ImageRow, userId: s
       if (modelRefs.length && inspirations.length) inspirations = await Promise.all(inspirations.map(blurFaces));
       const nSlides = normalizeSlides(tp.slides).length || 1;
       // Photo de la texture du soin (couleur, rendu sur la peau)
-      const texture = !noProduct && product.texture_path ? await download(sb, product.texture_path).catch(() => null) : null;
+      // la texture du soin peut servir même sur une image sans emballage (gros plan de texture)
+      const texture = (!noProduct || (cast && !shoot.no_product)) && loaded.product.texture_path ? await download(sb, loaded.product.texture_path).catch(() => null) : null;
+      // mains seulement : la carnation vient de la fiche du mannequin de cette image
+      let handsDesc = "";
+      if (handsOnly) {
+        const mid = ((image as any).model_id ?? shoot.model_id) as string | null;
+        if (mid) { const { data: hm } = await sb.from("models").select("description").eq("id", mid).single(); handsDesc = String(hm?.description ?? "").slice(0, 300); }
+      }
       // Refaire la photo : la consigne du shooting + les remarques du client ; la photo précédente n'est montrée que comme « à ne pas refaire »
       let prev: { buf: Buffer; mime: string } | null = null;
       if (redo && image.parent_id) {
@@ -474,8 +500,9 @@ async function generateImageInner(sb: SupabaseClient, image: ImageRow, userId: s
         inspMode: tp.inspMode === "copy" ? "copy" : tp.inspMode === "loose" ? "loose" : undefined,
         layoutLine: vtype === "ad" ? textZoneLine(tp.textZone) : undefined,
         seriesRef: !!series, seriesMode,
-        others: others.map((o, k) => ({ product: o.product, n: 1, real: !!otherReals[k] })), hasRealPhoto: !!mainReal, variation: sameAi ?? casting ?? variationHint(image.variant_index, shoot.no_people), nProductImages: imagePaths.length,
-        hasModelRef: modelRefs.length > 0, nModelRefs: modelRefs.length, modelDescription: descs.join(" / "), noPeople: shoot.no_people, noProduct,
+        others: others.map((o, k) => ({ product: o.product, n: 1, real: !!otherReals[k] })), hasRealPhoto: !!mainReal, variation: sameAi ?? casting ?? variationHint(image.variant_index, noPeople), nProductImages: imagePaths.length,
+        hasModelRef: modelRefs.length > 0, nModelRefs: modelRefs.length, modelDescription: descs.join(" / "), noPeople, noProduct, handsOnly, handsOf: handsOnly ? handsDesc : undefined,
+        formula: noProduct && cast && !shoot.no_product && loaded.product.applied_look ? `"${loaded.product.name}": ${loaded.product.applied_look}` : undefined,
         ...(vtype === "photo" ? {} : { typeLine: typeLine(vtype, tp, image.variant_index, nSlides), hasStyleRef: inspirations.length > 0, realism: vtype === "ba" ? REALISM_NATURAL : undefined }),
       });
       nInsp = inspirations.length;
@@ -664,7 +691,7 @@ async function generateImageInner(sb: SupabaseClient, image: ImageRow, userId: s
   if (buf && image.kind === "generated" && tpP.pilot === "pending" && left() > 110_000 && !(String(shoot.visual_type) === "ba" && tpP.baZone)) {
     const first: Buffer = buf;
     try {
-      const f = await factCheck({ buf: first, mime: "image/png" }, { hasProduct: !noProduct, realSize: product.real_size, people: !shoot.no_people });
+      const f = await factCheck({ buf: first, mime: "image/png" }, { hasProduct: !noProduct, realSize: product.real_size, people: !noPeople });
       const fm = await sharp(first).metadata();
       const [aw, ah] = String(aspect).split(":").map(Number);
       const keptH = fm.width && fm.height && aw && ah ? Math.min(1, (fm.width * ah) / aw / fm.height) : 1; // part de la hauteur gardée après recadrage
@@ -785,8 +812,10 @@ export const qualityCheck = async (sb: SupabaseClient, image: ImageRow) => {
 
 async function qualityCheckInner(sb: SupabaseClient, image: ImageRow) {
   if (!image.path) throw new Error("Pas d'image à contrôler");
-  const { data: shoot } = await sb.from("shoots").select("product_id, product_ids, product_mode, no_people, no_product").eq("id", image.shoot_id).single();
-  const qPlan = productPlan(shoot!, image);
+  const { data: shoot } = await sb.from("shoots").select("product_id, product_ids, product_mode, no_people, no_product, type_params, visual_type").eq("id", image.shoot_id).single();
+  const qCast = imageCast(shoot!, image);
+  const qPlan = qCast ? { mainId: qCast.products[0] ?? shoot!.product_id, otherIds: qCast.products.slice(1, 4), slots: 1 } : productPlan(shoot!, image);
+  const qNoPeople = qCast ? qCast.person === "none" : !!shoot!.no_people;
   const { product, imagePaths } = await loadProduct(sb, qPlan.mainId);
   const pack = await download(sb, product.real_photo_path || imagePaths[0]).catch(() => download(sb, imagePaths[0]));
   const qcOthers: Product[] = [];
@@ -796,7 +825,7 @@ async function qualityCheckInner(sb: SupabaseClient, image: ImageRow) {
   }
   let modelRef: { buf: Buffer; mime: string } | null = null;
   const mid = (image as any).model_id as string | null;
-  if (mid && !shoot!.no_people) {
+  if (mid && !qNoPeople && qCast?.person !== "hands") {
     const { data: m } = await sb.from("models").select("path").eq("id", mid).single();
     if (m?.path) modelRef = await download(sb, m.path).catch(() => null);
   }
@@ -809,7 +838,7 @@ async function qualityCheckInner(sb: SupabaseClient, image: ImageRow) {
     if (par?.path) before = await download(sb, par.path);
   }
   const qcRefs = before ? (await Promise.all((((image.params as any)?.refs as string[] | undefined) ?? []).slice(0, 3).map((p) => download(sb, p).catch(() => null)))).filter(Boolean) as { buf: Buffer; mime: string }[] : [];
-  const noProduct = !!shoot!.no_product;
+  const noProduct = qCast ? qCast.products.length === 0 : !!shoot!.no_product;
   const { data: sa } = await sb.from("shoots").select("analysis, prompt, visual_type, type_params").eq("id", image.shoot_id).single();
   const textZone = sa?.visual_type === "ad" ? String((sa?.type_params as any)?.textZone ?? "") : "";
   const overlay = wantsPhoneUi(String(sa?.analysis ?? ""), String(sa?.prompt ?? ""));
@@ -817,7 +846,7 @@ async function qualityCheckInner(sb: SupabaseClient, image: ImageRow) {
     ? [{ text: qcPromptNoProduct(before ? { instruction: instr!, refCount: qcRefs.length } : undefined, { modelRef: !!modelRef, overlay }) }, imgPart(gen.buf, gen.mime), ...(before ? [imgPart(before.buf, before.mime)] : []), ...qcRefs.map((r) => imgPart(r.buf, r.mime)), ...(modelRef ? [imgPart(modelRef.buf, modelRef.mime)] : [])]
     : [{ text: qcPrompt(product, before ? { instruction: instr!, refCount: qcRefs.length } : undefined, { modelRef: !!modelRef, others: qcOthers, overlay, textZone }) }, imgPart(pack.buf, pack.mime), imgPart(gen.buf, gen.mime), ...(before ? [imgPart(before.buf, before.mime)] : []), ...qcRefs.map((r) => imgPart(r.buf, r.mime)), ...extraPacks.map((r) => imgPart(r.buf, r.mime)), ...(modelRef ? [imgPart(modelRef.buf, modelRef.mime)] : [])];
   // Les faits mesurés (taille du produit, part du visage) : lancés en parallèle, ils priment sur le jugement à l'œil
-  const factsJob = factCheck(gen, { hasProduct: !noProduct, realSize: product.real_size, people: !shoot!.no_people }).catch(() => null);
+  const factsJob = factCheck(gen, { hasProduct: !noProduct, realSize: product.real_size, people: !qNoPeople }).catch(() => null);
   let r: any;
   try { r = await gemini(MODELS.vision, qcParts, { purpose: "contrôle qualité", json: true, timeoutMs: 70_000 }); }
   catch { r = await gemini(MODELS.text, qcParts, { purpose: "contrôle qualité (secours)", json: true, timeoutMs: 35_000 }); } // modèle plus rapide si le premier est trop lent

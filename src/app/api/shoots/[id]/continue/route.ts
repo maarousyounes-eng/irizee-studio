@@ -1,10 +1,10 @@
 import { requireUser, handle, HttpError, withJob } from "@/lib/api";
 import { withAiCtx } from "@/lib/gemini";
-import { ensurePilotLook } from "@/lib/pilot";
-import { checkQuota } from "@/lib/generation";
+import { ensurePilotLook, castingFace } from "@/lib/pilot";
+import { checkQuota, imageCast } from "@/lib/generation";
 import { normalizeSlides, type TypeParams } from "@/lib/visualTypes";
 
-export const maxDuration = 90;
+export const maxDuration = 180;
 
 /** L'image pilote est validée : on crée les autres images de la campagne (elles reprendront le pilote). */
 export async function POST(req: Request, { params }: { params: { id: string } }) {
@@ -31,6 +31,11 @@ export async function POST(req: Request, { params }: { params: { id: string } })
     const look = vtype === "ba" ? tp : await withAiCtx({ sb, userId: user.id, shootId: shoot.id }, () => ensurePilotLook(sb, shoot, pilotRow.path));
     const existing = new Set((have ?? []).map((x: any) => x.variant_index as number));
     const todo = wanted.filter((i) => !existing.has(i));
+    // Mannequin créé par l'IA, mais absent de l'image validée : un portrait de casting donne le même visage à toutes les images où elle apparaît
+    let face: string | null = look.pilot_face_path ?? null;
+    if (vtype !== "ba" && !face && !shoot.no_people && !((shoot.model_ids as string[] | null) ?? []).length && todo.filter((i) => imageCast(shoot, { variant_index: i })?.person === "model").length > 0) {
+      face = await withAiCtx({ sb, userId: user.id, shootId: shoot.id }, () => castingFace(sb, shoot.id, { direction: tp.direction, brief: String(shoot.prompt ?? "") }));
+    }
     await checkQuota(sb, user.id, todo.length);
     const modelIds: string[] = shoot.no_people ? [] : ((shoot.model_ids as string[] | null) ?? []);
     const together = shoot.model_mode === "together" && modelIds.length > 1;
@@ -45,7 +50,7 @@ export async function POST(req: Request, { params }: { params: { id: string } })
       if (error) throw new HttpError(400, error.message);
       ids = (imgs ?? []).map((i: any) => i.id);
     }
-    await sb.from("shoots").update({ type_params: { ...tp, ...(look.pilot_look ? { pilot_look: look.pilot_look } : {}), ...(look.pilot_face_path ? { pilot_face_path: look.pilot_face_path } : {}), pilot: "validated" } }).eq("id", shoot.id);
+    await sb.from("shoots").update({ type_params: { ...tp, ...(look.pilot_look ? { pilot_look: look.pilot_look } : {}), ...(face ? { pilot_face_path: face } : {}), pilot: "validated" } }).eq("id", shoot.id);
     return { imageIds: ids };
     });
   });

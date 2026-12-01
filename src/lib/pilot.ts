@@ -1,7 +1,8 @@
 import sharp from "sharp";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { MODELS, gemini, imgPart, firstText, parseJson } from "./gemini";
-import { download } from "./generation";
+import { MODELS, gemini, imgPart, firstText, firstImage, parseJson } from "./gemini";
+import { download, IMAGE_MODEL } from "./generation";
+import { REAL_LOOK } from "./prompts";
 import type { TypeParams } from "./visualTypes";
 
 const BUCKET = "studio";
@@ -62,4 +63,27 @@ export async function ensurePilotLook(sb: SupabaseClient, shoot: { id: string; t
     await sb.from("shoots").update({ type_params: { ...((cur?.type_params as TypeParams | null) ?? tp), pilot_look: next.pilot_look, ...(d.facePath ? { pilot_face_path: d.facePath } : {}) } }).eq("id", shoot.id);
     return next;
   } catch { return tp; }
+}
+
+/**
+ * Mannequin créé par l'IA alors que l'image pilote ne montre personne : sans visage commun, chaque image inventerait
+ * une personne différente. On crée donc un portrait de casting (une fois), qui sert de visage à toute la campagne.
+ */
+export async function castingFace(sb: SupabaseClient, shootId: string, a: { direction?: string; look?: string; brief?: string }): Promise<string | null> {
+  try {
+    const prompt = [
+      "Casting portrait of the fictional model of an advertising campaign for a cosmetics brand: ONE real photograph, head and shoulders, facing the camera, neutral expression, even soft daylight, plain light grey background.",
+      "A real woman with real skin (visible pores and texture, small natural irregularities), natural harmonious features, minimal makeup, her whole head and hair visible. Never a plastic, retouched or artificial face.",
+      a.brief ? `If the client brief describes the person (age, origin, skin tone, hair), follow it exactly: "${a.brief.slice(0, 800)}"` : "",
+      a.direction ? `She fits this art direction (her attitude and styling only, not the set): ${a.direction.slice(0, 600)}` : "",
+      REAL_LOOK,
+      "No product, no text, no logo, no frame.",
+    ].filter(Boolean).join("\n");
+    const buf = firstImage(await gemini(IMAGE_MODEL, [{ text: prompt }], { purpose: "casting mannequin IA", image: true, aspect: "2:3", quality: "medium", noFit: true, timeoutMs: 100_000 }));
+    if (!buf) return null;
+    const jpg = await sharp(buf).resize({ width: 768, height: 1152, fit: "inside", withoutEnlargement: true }).jpeg({ quality: 92 }).toBuffer();
+    const path = `generated/${shootId}/pilot_face_${Date.now()}.jpg`;
+    const up = await sb.storage.from(BUCKET).upload(path, jpg, { contentType: "image/jpeg", upsert: true });
+    return up.error ? null : path;
+  } catch { return null; }
 }

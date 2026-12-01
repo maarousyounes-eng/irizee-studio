@@ -87,11 +87,32 @@ export const CAROUSEL_STYLES: { id: string; label: string; en: string }[] = [
 
 export type SlideLayout = "overlay" | "band" | "text";
 export type SlideZone = "top" | "bottom" | "center";
-export interface Slide { photo: string; title: string; body: string; layout: SlideLayout; zone: SlideZone }
+/**
+ * Ce qu'on voit sur UNE image : quels produits (aucun possible) et quelle présence humaine.
+ * Décidé image par image par l'idée, plus par un réglage unique pour toute la campagne.
+ */
+export type CastPerson = "none" | "hands" | "model";
+export interface Cast { products: string[]; person: CastPerson }
+export const CAST_PERSONS: { id: CastPerson; label: string }[] = [
+  { id: "none", label: "Sans personne" },
+  { id: "hands", label: "Mains seulement" },
+  { id: "model", label: "Avec le mannequin" },
+];
+/** Texte de la première image quand elle reprend l'esquisse choisie */
+export const HERO_SHOT = "Image principale : l'esquisse que vous avez choisie, en version finale (même sujet, même pose, même cadrage).";
+export function normalizeCast(x: unknown, allowed?: string[]): Cast | null {
+  if (!x || typeof x !== "object") return null;
+  const o = x as { products?: unknown; person?: unknown };
+  const products = (Array.isArray(o.products) ? o.products : []).filter((p): p is string => typeof p === "string" && (!allowed || allowed.includes(p))).slice(0, 4);
+  const person: CastPerson = o.person === "hands" || o.person === "model" ? o.person : "none";
+  return { products: Array.from(new Set(products)), person };
+}
+
+export interface Slide { photo: string; title: string; body: string; layout: SlideLayout; zone: SlideZone; products?: string[]; person?: CastPerson }
 export const SLIDE_LAYOUTS: { id: SlideLayout; label: string }[] = [
   { id: "overlay", label: "Texte sur la photo" },
   { id: "band", label: "Photo + bandeau de couleur" },
-  { id: "text", label: "Slide texte seule (sans photo)" },
+  { id: "text", label: "Slide texte : explication (sans photo)" },
 ];
 export const SLIDE_ZONES: { id: SlideZone; label: string; en: string }[] = [
   { id: "top", label: "Texte en haut", en: "the top third" },
@@ -105,7 +126,9 @@ export function normalizeSlides(raw: unknown): Slide[] {
   if (!Array.isArray(raw)) return [];
   const cut = (x: unknown, n: number) => String(x ?? "").trim().slice(0, n);
   return raw.slice(0, 10).map((x: any) => typeof x === "string" ? { ...emptySlide(), photo: cut(x, 300) } : {
-    photo: cut(x?.photo, 300), title: cut(x?.title, 80), body: cut(x?.body, 220),
+    photo: cut(x?.photo, 300), title: cut(x?.title, 80), body: String(x?.body ?? "").trim().slice(0, 360),
+    ...(Array.isArray(x?.products) ? { products: x.products.filter((p: unknown) => typeof p === "string").slice(0, 4) } : {}),
+    ...(x?.person === "none" || x?.person === "hands" || x?.person === "model" ? { person: x.person } : {}),
     layout: (SLIDE_LAYOUTS.some((l) => l.id === x?.layout) ? x.layout : "overlay") as SlideLayout,
     zone: (SLIDE_ZONES.some((z) => z.id === x?.zone) ? x.zone : "top") as SlideZone,
   });
@@ -117,6 +140,8 @@ export interface TypeParams {
   carouselStyle?: string;
   slides?: Slide[] | string[];
   shots?: string[];
+  /** Contenu de chaque image (même index que shots / slides) ; absent sur les anciens shootings */
+  cast?: (Cast | null)[];
   direction?: string;
   pilot?: "pending" | "validated";
   count?: number;
