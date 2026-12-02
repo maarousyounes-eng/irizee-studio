@@ -26,6 +26,10 @@ export async function POST(req: Request) {
       const { data: m } = await sb.from("models").select("path, description").eq("id", modelId).single();
       if (m?.path) { modelRef = await download(sb, m.path).catch(() => null); modelDesc = String(m.description ?? ""); }
     }
+    // Version retravaillée d'une esquisse que le client aime déjà : même image, seul ce qu'il demande change
+    const baseOk = typeof b.basePath === "string" && /^sketches\/[\w\-./]+$/.test(b.basePath);
+    const base = baseOk ? await download(sb, b.basePath as string).catch(() => null) : null;
+    const change = String(b.change ?? "").trim().slice(0, 800);
     const prompt = [
       "Concept photo for an art direction board of the cosmetics brand Irizée: ONE real photograph, as shot on a real set with a real camera, showing this direction.",
       "ONE SINGLE PHOTOGRAPH filling the whole frame: never a grid, a contact sheet, a diptych, a split screen or a collage of several photos, even when the direction describes several shots or moments. In that case, show only its main image.",
@@ -34,12 +38,13 @@ export async function POST(req: Request) {
         ? `The first ${packs.length > 1 ? `${packs.length} images are` : "image is"} the reference${packs.length > 1 ? "s" : ""} of the product${prods.length > 1 ? "s" : ""} (${prods.map((p) => `"${p!.product.name}"`).join(", ")}): for each product ${anyReal ? "a REAL PHOTO first (the product exactly as it is: shape, cap, material, sheen; ignore its background), then its label artwork (a clean render, for the printed texts and layout; where they differ, the REAL PHOTO is right)" : "its packshot render"}. Show ${prods.length > 1 ? "exactly one of each" : "exactly one"}, at its real size, entirely visible. Its DESIGN comes from the packshot (shape, material, colours, logo, label layout; never another packaging, never recoloured), but it is PHOTOGRAPHED in the scene as a real physical object: lit by the light of the scene, with real reflections of the set on its surface, natural perspective and tilt, contact shadows; when a hand holds it, the fingers really wrap around it and hide part of it. Never a flat cut-out pasted on the photo.`
         : "No product in the image: no bottle, tube, jar or packaging at all, even if the art direction mentions one.",
       b.noPeople ? "No person in the image."
-        : modelRef ? `The last image is the MODEL REFERENCE: the person in the photo is exactly this person (same face, skin tone, hair colour and hairstyle)${modelDesc ? `: ${modelDesc}` : ""}. Real skin with visible texture.`
+        : modelRef ? `The ${base ? "image just before the base sketch" : "last image"} is the MODEL REFERENCE: the person in the photo is exactly this person (same face, skin tone, hair colour and hairstyle)${modelDesc ? `: ${modelDesc}` : ""}. Real skin with visible texture.`
         : "The person is a fictional model invented for this campaign, with real skin (visible pores and texture), never a plastic or artificial face.",
+      base ? `The LAST image is the BASE SKETCH: a sketch the client already likes. Make the SAME photograph again: same subject, same composition and framing, same set and props, same colours and light, same product placement${change ? `. Change ONLY what the client asks: "${change}"` : ""}. Everything the client did not mention stays as it is in the base sketch.` : "",
       REAL_LOOK,
       "No added text, logo, frame or collage. No flowers, towels or spa props unless the direction asks for them.",
     ].filter(Boolean).join("\n");
-    const parts: Part[] = [{ text: prompt }, ...packs.map((p) => imgPart(p.buf, p.mime)), ...(modelRef ? [imgPart(modelRef.buf, modelRef.mime)] : [])];
+    const parts: Part[] = [{ text: prompt }, ...packs.map((p) => imgPart(p.buf, p.mime)), ...(modelRef ? [imgPart(modelRef.buf, modelRef.mime)] : []), ...(base ? [imgPart(base.buf, base.mime)] : [])];
     const quality = b.quality === "medium" ? "medium" : "low";
     const buf = firstImage(await withAiCtx({ sb, userId: user.id }, () => gemini(IMAGE_MODEL, parts, { purpose: "esquisse direction", image: true, aspect: "2:3", quality, noFit: true, timeoutMs: 100_000 })));
     if (!buf) throw new HttpError(502, "Esquisse impossible, réessayez");

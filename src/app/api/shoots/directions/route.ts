@@ -20,7 +20,8 @@ export async function POST(req: Request) {
       inspirationPaths: paths, analysis, avoid: (Array.isArray(b.avoid) ? b.avoid : []).map((x: unknown) => String(x).slice(0, 120)).slice(0, 12),
       textZone: b.visualType === "ad" ? String(b.textZone ?? "") : undefined,
       feedback: b.feedback ? String(b.feedback).slice(0, 800) : undefined,
-      previous: (Array.isArray(b.previous) ? b.previous : []).map((x: unknown) => String(x).slice(0, 300)).slice(0, 5),
+      previous: (Array.isArray(b.previous) ? b.previous : []).map((x: unknown) => String(x).slice(0, 1200)).slice(0, 5),
+      base: Number.isInteger(b.base) && b.base >= 1 && b.base <= 5 ? b.base : undefined,
     }));
     if (!directions.length) throw new HttpError(502, "Pas de direction reçue, réessayez");
     return { directions };

@@ -201,33 +201,80 @@ export default function CampaignWizard({ products, models, library, prefill }: P
 
   // Une esquisse rapide par direction, pour choisir avec les yeux : toujours avec les vrais packshots des produits choisis
   const sketchSig = `${ids.join(",")}|${noProduct}|${noPeople}|${modelIds[0] ?? ""}`;
-  const sketchRun = useRef(0);
+  const sketchTok = useRef<Record<string, number>>({});
   const [sketchedFor, setSketchedFor] = useState("");
-  function makeSketches(list: Dir[]) {
-    const run = ++sketchRun.current;
+  // Séries de directions déjà proposées : on peut toujours revenir aux précédentes, avec leurs esquisses
+  const [rounds, setRounds] = useState<{ dirs: Dir[]; sig: string }[]>([]);
+  const [roundAt, setRoundAt] = useState(0);
+  /** bases : esquisse aimée dont la nouvelle est une version retravaillée (même image, seul le changement demandé) */
+  function makeSketches(list: Dir[], opt: { bases?: Record<string, string>; change?: string } = {}) {
     setSketchedFor(sketchSig);
-    const next: Record<string, Sketch> = {};
-    list.forEach((d) => { next[d.title] = { state: "loading" }; });
-    setSketches(next);
+    if (!list.length) return;
+    setSketches((m) => { const next = { ...m }; list.forEach((d) => { next[d.title] = { state: "loading" }; }); return next; });
     list.forEach((d) => {
-      apiJob<{ path: string }>(sb, "/api/shoots/sketch", { direction: dirText(d), productIds: ids, noProduct, noPeople, modelIds: modelIds.slice(0, 1) })
-        .then((sk) => { if (run === sketchRun.current) setSketches((m) => ({ ...m, [d.title]: { state: "done", path: sk.path } })); })
-        .catch(() => { if (run === sketchRun.current) setSketches((m) => ({ ...m, [d.title]: { state: "error" } })); });
+      const tok = (sketchTok.current[d.title] ?? 0) + 1;
+      sketchTok.current[d.title] = tok;
+      const mine = () => sketchTok.current[d.title] === tok;
+      apiJob<{ path: string }>(sb, "/api/shoots/sketch", { direction: dirText(d), productIds: ids, noProduct, noPeople, modelIds: modelIds.slice(0, 1), ...(opt.bases?.[d.title] ? { basePath: opt.bases[d.title], change: opt.change } : {}) })
+        .then((sk) => { if (mine()) setSketches((m) => ({ ...m, [d.title]: { state: "done", path: sk.path } })); })
+        .catch(() => { if (mine()) setSketches((m) => ({ ...m, [d.title]: { state: "error" } })); });
     });
   }
   function goDirections() {
     setStep("direction");
     if (!dirs.length && !chosenText.trim()) proposeDirs();
     // produits ou personne changés depuis les esquisses (ou direction reprise d'un concept) : on les refait avec les bons
-    else if (dirs.length && sketchedFor !== sketchSig) makeSketches(dirs);
+    else if (dirs.length && sketchedFor !== sketchSig) { makeSketches(dirs); setRounds((all) => all.map((x, k) => (k === roundAt ? { ...x, sig: sketchSig } : x))); }
+  }
+  /** Revenir à une série de directions déjà proposée (ses esquisses sont gardées) */
+  function goRound(i: number) {
+    const r = rounds[i];
+    if (!r || busy !== "") return;
+    setRoundAt(i); setDirs(r.dirs);
+    const k = r.dirs.findIndex((d) => dirText(d) === chosenText.trim());
+    if (k >= 0) setChosen(k); else { setChosen(null); setChosenText(""); }
+    const stale = r.sig !== sketchSig;
+    const todo = r.dirs.filter((d) => stale || !sketches[d.title] || sketches[d.title].state === "error");
+    if (todo.length) makeSketches(todo);
+    if (stale) setRounds((all) => all.map((x, k2) => (k2 === i ? { ...x, sig: sketchSig } : x)));
   }
 
+  /**
+   * Nouvelles directions. La direction choisie n'est jamais remplacée : elle reste avec son esquisse.
+   * Avec une remarque (« Ajuster ») : ce que le client veut garder est gardé tel quel, et une version retravaillée
+   * part de l'esquisse d'origine (seul le changement demandé est appliqué).
+   */
   async function proposeDirs(feedback = "") {
     setError(null); setBusy("dirs");
     try {
-      const r = await apiJob<{ directions: Dir[] }>(sb, "/api/shoots/directions", { ...common(), n: 3, avoid: dirs.map((d) => d.title), feedback, previous: feedback ? dirs.map((d) => `${d.title}: ${d.concept}`) : [] });
-      setDirs(r.directions); setChosen(null); setChosenText(""); setRework(""); setKeptSketch(null);
-      makeSketches(r.directions);
+      const old = dirs;
+      const kept = chosen !== null && old[chosen] ? old[chosen] : null;
+      const seen = Array.from(new Set([...rounds.flatMap((x) => x.dirs), ...old].map((d) => d.title)));
+      const r = await apiJob<{ directions: (Dir & { keep?: number; from?: number })[] }>(sb, "/api/shoots/directions", {
+        ...common(), n: kept ? 2 : 3, avoid: seen.slice(-12), feedback, previous: feedback ? old.map(dirText) : [], base: feedback && kept ? chosen! + 1 : undefined,
+      });
+      const used = new Set<string>([...Object.keys(sketches), ...seen]);
+      const list: Dir[] = kept ? [kept] : [];
+      const bases: Record<string, string> = {};
+      for (const x of r.directions) {
+        const same = x.keep ? old[x.keep - 1] : null;
+        if (same) { if (!list.includes(same)) list.push(same); continue; }
+        if (!x.title || !x.concept) continue;
+        let title = x.title;
+        for (let n = 2; used.has(title); n++) title = `${x.title} (${n})`;
+        used.add(title);
+        list.push({ title, concept: x.concept, set: x.set, palette: x.palette, light: x.light, attitude: x.attitude });
+        const src = feedback && x.from ? old[x.from - 1] : null;
+        const basePath = src ? sketches[src.title]?.path : undefined;
+        if (basePath) bases[title] = basePath;
+      }
+      if (!list.length) throw new Error("Pas de direction reçue, réessayez");
+      setDirs(list); setRework(""); setKeptSketch(null);
+      if (kept) setChosen(list.indexOf(kept)); else { setChosen(null); setChosenText(""); }
+      const before = rounds.length || !old.length ? rounds : [{ dirs: old, sig: sketchedFor }];
+      setRounds([...before, { dirs: list, sig: sketchSig }]); setRoundAt(before.length);
+      // les directions gardées gardent leur esquisse : on ne refait que les nouvelles
+      makeSketches(list.filter((d) => !old.includes(d) || sketches[d.title]?.state !== "done"), { bases, change: feedback });
     } catch (e) { setError(e instanceof Error ? e.message : "Erreur"); }
     setBusy("");
   }
@@ -545,7 +592,14 @@ export default function CampaignWizard({ products, models, library, prefill }: P
               <h2 className="text-lg font-semibold">Choisissez une direction</h2>
               <p className="text-sm text-[#52525B]">Une direction = un univers pour {isCar ? "tout le carrousel" : "toute la campagne"}. Les esquisses sont des brouillons rapides : seule l&apos;ambiance compte, pas les détails.</p>
             </div>
-            <Btn size="sm" variant="ghost" onClick={() => proposeDirs()} disabled={busy !== ""}>{busy === "dirs" ? <Spinner /> : <Wand2 size={13} />} Autres directions</Btn>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {rounds.length > 1 && (<>
+                <Btn size="sm" variant="ghost" disabled={busy !== "" || roundAt <= 0} onClick={() => goRound(roundAt - 1)}>← Esquisses précédentes</Btn>
+                <span className="text-[11px] text-[#52525B]">Série {roundAt + 1} / {rounds.length}</span>
+                <Btn size="sm" variant="ghost" disabled={busy !== "" || roundAt >= rounds.length - 1} onClick={() => goRound(roundAt + 1)}>Suivantes →</Btn>
+              </>)}
+              <Btn size="sm" variant="ghost" onClick={() => proposeDirs()} disabled={busy !== ""} title={chosen !== null ? "La direction choisie est gardée, les autres sont remplacées" : undefined}>{busy === "dirs" ? <Spinner /> : <Wand2 size={13} />} Autres directions</Btn>
+            </div>
           </div>
           {busy === "dirs" && !dirs.length && <p className="text-sm text-[#52525B] flex items-center gap-2"><Spinner /> L&apos;IA prépare 3 directions (environ 40 secondes)…</p>}
           <div className="grid md:grid-cols-3 gap-3">
@@ -559,7 +613,7 @@ export default function CampaignWizard({ products, models, library, prefill }: P
                       ? <img src={imgUrl(sk.path)} alt={`Esquisse : ${d.title}`} className="absolute inset-0 w-full h-full object-cover" />
                       : sk?.state === "error" ? <span className="text-[11px] text-[#52525B] px-3 text-center">Esquisse indisponible : le texte décrit la direction.</span>
                       : <span className="text-[11px] text-[#52525B] flex items-center gap-1.5"><Spinner className="w-3 h-3" /> Esquisse en cours…</span>}
-                    <span className="absolute top-2 left-2 text-[10px] font-bold bg-white rounded-md px-1.5 py-0.5">Esquisse</span>
+                    <span className="absolute top-2 left-2 text-[10px] font-bold bg-white rounded-md px-1.5 py-0.5">Esquisse {i + 1}</span>
                   </div>
                   <p className="text-sm font-semibold">{d.title}</p>
                   <p className="text-[12px] leading-snug">{d.concept}</p>
@@ -573,7 +627,10 @@ export default function CampaignWizard({ products, models, library, prefill }: P
             <div className="flex flex-wrap gap-2 items-center">
               <input className={INPUT + " flex-1 min-w-[240px]"} value={rework} onChange={(e) => setRework(e.target.value)} aria-label="Retravailler les directions" placeholder="Retravailler : ex. j'aime la 2, mais plus sombre et plus mode"
                 onKeyDown={(e) => { if (e.key === "Enter" && rework.trim()) proposeDirs(rework); }} />
-              <Btn size="sm" variant="ghost" onClick={() => proposeDirs(rework)} disabled={busy !== "" || !rework.trim()}>Ajuster les directions</Btn>
+              <Btn size="sm" variant="ghost" onClick={() => proposeDirs(rework)} disabled={busy !== "" || !rework.trim()}>{busy === "dirs" ? <Spinner /> : null} Ajuster les directions</Btn>
+              <p className="basis-full text-[11px] text-[#6B6B72]">{chosen !== null
+                ? "La direction choisie reste telle quelle, avec son esquisse. Les deux autres deviennent des versions retravaillées d'elle : elles partent de son esquisse et ne changent que ce que vous demandez."
+                : "Dites ce que vous gardez et ce que vous changez (ex. « je garde la 1, la 2 en plus sombre »). Ce que vous gardez n'est pas refait."} Rien n&apos;est perdu : « Esquisses précédentes » ramène les séries d&apos;avant.</p>
             </div>
           )}
           {chosen === null && chosenText.trim() !== "" && !dirs.length && busy !== "dirs" && (

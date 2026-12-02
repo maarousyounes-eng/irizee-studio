@@ -567,11 +567,24 @@ export function textZoneLine(zone?: string) {
 }
 
 /** Directions artistiques : plusieurs univers de campagne cohérents, parmi lesquels le client choisit, AVANT les prises de vue. */
-export function directionsPrompt(a: { brief: string; n: number; type: string; products: string; rules: string[]; people: boolean; nInsp: number; analysis: string; avoid: string[]; textZone?: string; feedback?: string; previous?: string[]; taste?: string }) {
+export function directionsPrompt(a: { brief: string; n: number; type: string; products: string; rules: string[]; people: boolean; nInsp: number; analysis: string; avoid: string[]; textZone?: string; feedback?: string; previous?: string[]; taste?: string; /** direction choisie par le client (numéro, à partir de 1) : gardée telle quelle, on n'en rend que des versions retravaillées */ base?: number }) {
   return [
     "You are the creative director of an award-winning beauty advertising agency (the level of Aesop, Byredo, Rhode, Glossier, Jacquemus beauty campaigns). Propose ART DIRECTIONS for a whole campaign of the French cosmetics brand Irizée.",
     `Client brief (French, absolute priority; it can be vague, e.g. "I would like to do this": then YOU bring the creative ideas): "${a.brief}"`,
-    a.feedback ? `The client reacted to your previous proposals${a.previous?.length ? ` (${a.previous.join(" | ")})` : ""}: "${a.feedback}". Rework the directions according to this feedback (keep what they liked, change what they asked).` : "",
+    a.feedback ? [
+      `The client reacted to your previous proposals: "${a.feedback}".`,
+      a.previous?.length ? `Your previous proposals, numbered:\n${a.previous.map((x, i) => `${i + 1}. ${x}`).join("\n")}` : "",
+      "FIRST understand exactly what the client wants to KEEP and what they want to CHANGE. What they do not mention stays as it is.",
+      a.base
+        ? `The client CHOSE direction ${a.base} and keeps it as it is: do NOT return it. Return only reworked versions of direction ${a.base} ("from": ${a.base}): each keeps EVERYTHING of it (central idea, what the image shows, set, props, materials, palette, light, attitude) and changes ONLY what the client asks. If the feedback leaves room, the versions differ from each other in how far they take the requested change, never in what the client wants to keep.`
+        : [
+          "For each direction you return, say how it relates to the previous ones:",
+          '- "keep": n = the client likes previous direction n and did not ask to change it: it is shown again exactly as it was (give only its title).',
+          '- "from": n = a reworked version of previous direction n: keep EVERYTHING of it (central idea, what the image shows, set, props, materials, palette, light, attitude) and change ONLY what the client asks. Never drop an element the client asked to keep.',
+          "- neither = a new direction (only for the proposals the client rejected or did not comment).",
+          'When the client talks about one direction (for example « j\'aime la 2 mais plus sombre »), return reworked versions of THAT direction ("from": its number), not unrelated new ideas.',
+        ].join("\n"),
+    ].filter(Boolean).join("\n") : "",
     a.products ? `Products of the campaign, exactly as they are (never invent another packaging):\n${a.products}` : "No product appears.",
     a.rules.length ? `Brand rules:\n${numbered(a.rules)}` : "",
     a.people ? "A model can appear if it serves the direction." : "No person appears in this campaign.",
@@ -582,8 +595,9 @@ export function directionsPrompt(a: { brief: string; n: number; type: string; pr
     a.avoid.length ? `Already proposed, do NOT repeat: ${a.avoid.join(" | ")}` : "",
     a.taste ? `BRAND TASTE (written by the client, follow it): ${a.taste}` : "",
     "Always REAL photography of real physical objects and real sets: never graphic design, illustration, 3D render or collage.",
-    `Propose ${a.n} CLEARLY DIFFERENT art directions. Each one is ONE coherent universe for the WHOLE campaign (all images share it): a strong central idea, the set and materials, the colour palette, the light, the attitude. Bold, editorial, premium and physically shootable; never cheesy (no roses, petals, decorative flowers or fruit, spa clichés) unless the brief asks.`,
-    'Return JSON only: {"directions": [{"title": str (French, 2-5 words), "concept": str (French, 1-2 sentences: the central idea and why it sells), "set": str (French: décor et matières), "palette": str (French: couleurs), "light": str (French: lumière), "attitude": str (French: ton, énergie, cadrages typiques)}]}',
+    a.feedback ? `Return ${a.n} directions in total. Each one is ONE coherent universe for the WHOLE campaign (all images share it): a strong central idea, the set and materials, the colour palette, the light, the attitude. Bold, editorial, premium and physically shootable; never cheesy (no roses, petals, decorative flowers or fruit, spa clichés) unless the brief asks.`
+      : `Propose ${a.n} CLEARLY DIFFERENT art directions. Each one is ONE coherent universe for the WHOLE campaign (all images share it): a strong central idea, the set and materials, the colour palette, the light, the attitude. Bold, editorial, premium and physically shootable; never cheesy (no roses, petals, decorative flowers or fruit, spa clichés) unless the brief asks.`,
+    'Return JSON only: {"directions": [{"title": str (French, 2-5 words), "concept": str (French, 1-2 sentences: the central idea and why it sells), "set": str (French: décor et matières), "palette": str (French: couleurs), "light": str (French: lumière), "attitude": str (French: ton, énergie, cadrages typiques)' + (a.feedback ? ', "keep": int | null, "from": int | null' : "") + '}]}',
   ].filter(Boolean).join("\n");
 }
 
