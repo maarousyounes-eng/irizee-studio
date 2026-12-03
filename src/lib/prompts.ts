@@ -114,6 +114,7 @@ export function buildPrompt(a: {
     a.hasStyleRef === false ? "" : a.inspMode === "loose"
       ? "5. STYLE REFERENCE = MOOD ONLY: take its colour palette, type of light, level of styling and attitude. Do NOT reproduce its composition, framing, pose, set or props: create a clearly different photograph."
       : "5. STYLE REFERENCE: reproduce its composition, camera angle, pose, lighting, colour palette, background and the way the product is placed.",
+    a.hasStyleRef === false ? "" : "The product, brand name, logo and printed words shown in the style reference belong to someone else: none of them appears in this photograph.",
     a.hasStyleRef === false || !a.analysis ? "" : `Description of the style reference:\n${a.analysis}`,
     "",
     a.layoutLine ?? "",

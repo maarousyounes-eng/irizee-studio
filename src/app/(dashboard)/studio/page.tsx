@@ -83,7 +83,7 @@ export default async function StudioPage({ searchParams }: { searchParams: { con
   if (!classic) {
     const [{ data: full }, { data: lib }] = await Promise.all([
       sb.from("products").select("id, name, real_size, applied_look, real_photo_path, product_images(id)").order("name"),
-      sb.from("inspiration_library").select("id, path, analysis, summary").order("created_at", { ascending: false }).limit(24),
+      sb.from("inspiration_library").select("id, path, analysis, summary").is("competitor", null).order("created_at", { ascending: false }).limit(24),
     ]);
     const wProducts = (full ?? []).map((p: any) => ({
       id: p.id as string, name: p.name as string,

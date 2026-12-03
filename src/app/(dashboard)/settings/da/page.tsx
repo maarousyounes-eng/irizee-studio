@@ -12,7 +12,7 @@ export default async function DAPage() {
   if (profile?.role === "creator") redirect("/studio");
   const [{ data: kit }, { data: lib }] = await Promise.all([
     sb.from("brand_kit").select("da_love, da_hate, learned_love, learned_hate, learned_at").eq("id", 1).single(),
-    sb.from("inspiration_library").select("id, path, summary").order("created_at", { ascending: false }).limit(100),
+    sb.from("inspiration_library").select("id, path, summary").is("competitor", null).order("created_at", { ascending: false }).limit(100),
   ]);
   return (
     <div>
