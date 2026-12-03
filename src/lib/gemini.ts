@@ -20,6 +20,47 @@ export interface AiCtx { sb: SupabaseClient; userId: string; shootId?: string | 
 const als = new AsyncLocalStorage<AiCtx>();
 export const withAiCtx = <T>(ctx: AiCtx, fn: () => Promise<T>) => als.run(ctx, fn);
 
+// ---------- Plafond de dépense (vérifié avant chaque appel payant) ----------
+// Montants en euros, réglables par variable d'environnement. Le mois et le jour
+// s'appliquent à toute l'équipe (admin compris) ; le plafond par personne ne
+// s'applique pas à l'admin. Lecture via la fonction ai_spend (migration 021).
+const envEur = (name: string, fallback: number) => {
+  const v = Number(process.env[name]);
+  return Number.isFinite(v) && v > 0 ? v : fallback;
+};
+const BUDGET = {
+  month: envEur("STUDIO_MONTHLY_BUDGET_EUR", 400),
+  day: envEur("STUDIO_DAILY_BUDGET_EUR", 80),
+  userDay: envEur("STUDIO_USER_DAILY_BUDGET_EUR", 25),
+};
+type Spend = { month_eur: number; day_eur: number; user_day_eur: number; is_admin: boolean };
+const spendCache = new Map<string, { at: number; v: Spend }>();
+
+export class BudgetError extends Error {
+  status = 429;
+}
+
+async function assertBudget() {
+  const c = als.getStore();
+  if (!c?.userId) return; // appel hors contexte : ni journalisé ni contrôlable
+  let v = spendCache.get(c.userId);
+  if (!v || Date.now() - v.at > 20_000) {
+    const { data, error } = await c.sb.rpc("ai_spend", { p_user: c.userId });
+    const row = Array.isArray(data) ? data[0] : data;
+    if (error || !row) {
+      // Fonction absente ou erreur : on laisse passer pour ne pas bloquer l'outil, mais on le signale
+      console.error("[budget] lecture de la dépense impossible :", error?.message ?? "aucune ligne");
+      return;
+    }
+    v = { at: Date.now(), v: { month_eur: Number(row.month_eur), day_eur: Number(row.day_eur), user_day_eur: Number(row.user_day_eur), is_admin: !!row.is_admin } };
+    spendCache.set(c.userId, v);
+  }
+  const s = v.v;
+  if (s.month_eur >= BUDGET.month) throw new BudgetError(`Plafond IA du mois atteint (${s.month_eur.toFixed(0)} € / ${BUDGET.month} €). Un administrateur peut le relever (STUDIO_MONTHLY_BUDGET_EUR).`);
+  if (s.day_eur >= BUDGET.day) throw new BudgetError(`Plafond IA du jour atteint pour l'équipe (${s.day_eur.toFixed(0)} € / ${BUDGET.day} €). Réessaie demain.`);
+  if (!s.is_admin && s.user_day_eur >= BUDGET.userDay) throw new BudgetError(`Ta limite IA du jour est atteinte (${s.user_day_eur.toFixed(0)} € / ${BUDGET.userDay} €). Réessaie demain.`);
+}
+
 // Tarifs estimés (USD) — À VÉRIFIER sur la facture Google AI Studio ; les jetons réels sont aussi enregistrés.
 const USD_EUR = 0.92;
 const IMAGE_USD: Record<string, Record<string, number>> = {
@@ -171,6 +212,7 @@ let geminiDownUntil = 0;
 interface Opts { purpose?: string; image?: boolean; json?: boolean; aspect?: string; size?: string; timeoutMs?: number; signal?: AbortSignal; mask?: Buffer; noFit?: boolean; quality?: "low" | "medium" | "high" }
 
 export async function gemini(model: string, parts: Part[], { purpose, image, json, aspect, size, timeoutMs, signal, mask, noFit, quality }: Opts = {}) {
+  await assertBudget();
   if (model.startsWith("openai:")) return callOpenAI(model, parts, { purpose, aspect, timeoutMs, signal, mask, noFit, quality });
   // Textes (consigne, idées, contrôle…) : relais OpenAI si demandé, ou si Gemini n'a plus de crédit
   // Un seul fournisseur : les textes passent par OpenAI (sauf TEXT_ENGINE=gemini)
