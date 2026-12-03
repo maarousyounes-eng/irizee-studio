@@ -2,7 +2,7 @@ import sharp from "sharp";
 import { requireUser, handle, HttpError, withJob } from "@/lib/api";
 import { gemini, imgPart, firstImage, withAiCtx, type Part } from "@/lib/gemini";
 import { download, loadProduct, IMAGE_MODEL } from "@/lib/generation";
-import { REAL_LOOK } from "@/lib/prompts";
+import { REAL_LOOK, realSizeLine } from "@/lib/prompts";
 
 export const maxDuration = 120;
 
@@ -35,7 +35,7 @@ export async function POST(req: Request) {
       "ONE SINGLE PHOTOGRAPH filling the whole frame: never a grid, a contact sheet, a diptych, a split screen or a collage of several photos, even when the direction describes several shots or moments. In that case, show only its main image.",
       `ART DIRECTION: ${direction}`,
       prods.length
-        ? `The first ${packs.length > 1 ? `${packs.length} images are` : "image is"} the reference${packs.length > 1 ? "s" : ""} of the product${prods.length > 1 ? "s" : ""} (${prods.map((p) => `"${p!.product.name}"`).join(", ")}): for each product ${anyReal ? "a REAL PHOTO first (the product exactly as it is: shape, cap, material, sheen; ignore its background), then its label artwork (a clean render, for the printed texts and layout; where they differ, the REAL PHOTO is right)" : "its packshot render"}. Show ${prods.length > 1 ? "exactly one of each" : "exactly one"}, at its real size, entirely visible. Its DESIGN comes from the packshot (shape, material, colours, logo, label layout; never another packaging, never recoloured), but it is PHOTOGRAPHED in the scene as a real physical object: lit by the light of the scene, with real reflections of the set on its surface, natural perspective and tilt, contact shadows; when a hand holds it, the fingers really wrap around it and hide part of it. Never a flat cut-out pasted on the photo.`
+        ? `The first ${packs.length > 1 ? `${packs.length} images are` : "image is"} the reference${packs.length > 1 ? "s" : ""} of the product${prods.length > 1 ? "s" : ""} (${prods.map((p) => `"${p!.product.name}"`).join(", ")}): for each product ${anyReal ? "a REAL PHOTO first (the product exactly as it is: shape, cap, material, sheen; ignore its background), then its label artwork (a clean render, for the printed texts and layout; where they differ, the REAL PHOTO is right)" : "its packshot render"}. Show ${prods.length > 1 ? "exactly one of each" : "exactly one"}, at its real size, entirely visible. Its DESIGN comes from the packshot (shape, material, colours, logo, label layout; never another packaging, never recoloured), but it is PHOTOGRAPHED in the scene as a real physical object: lit by the light of the scene, with real reflections of the set on its surface, natural perspective and tilt, contact shadows; when a hand holds it, the fingers really wrap around it and hide part of it. Never a flat cut-out pasted on the photo.\n${prods.map((p) => `"${p!.product.name}". ${realSizeLine(p!.product)}`).join("\n")}`
         : "No product in the image: no bottle, tube, jar or packaging at all, even if the art direction mentions one.",
       b.noPeople ? "No person in the image."
         : modelRef ? `The ${base ? "image just before the base sketch" : "last image"} is the MODEL REFERENCE: the person in the photo is exactly this person (same face, skin tone, hair colour and hairstyle)${modelDesc ? `: ${modelDesc}` : ""}. Real skin with visible texture.`

@@ -34,6 +34,10 @@ export const wantsPhoneUi = (analysis: string, brief: string) =>
 const OVERLAY_OK = "INTENDED STYLE: the client deliberately asked for a phone camera interface overlay (viewfinder grid, camera icons, phone frame). It is NOT a defect: never count it as added text, graphic element, artifact or issue, and do not lower any score for it.";
 /** Toujours un rendu réel (demande permanente du client) : jamais un graphisme. */
 export const REAL_LOOK = "This is a real photograph of real physical things. The product is a real manufactured object you can hold: its packshot is only a clean studio render that shows its DESIGN (shape, colours, logo, label layout), not what it looks like in real life. In the photo it is photographed like everything else in the scene: its material catches the light the way the real material does (imperfect, slightly uneven highlights, fine grain, soft reflections of what surrounds it), the print sits on its surface and follows its curve, and it has weight and contact with what holds or supports it. It is a new, full, intact product: it looks real through the light and the material, not through creases, dents or wear.";
+/** La taille réelle du produit, dite de la même façon à l'esquisse et à l'image finale (sans mesure sur la fiche : un ordre de grandeur). */
+export const realSizeLine = (p: { real_size?: string | null }) => p.real_size?.trim()
+  ? `Real size: ${p.real_size.replace(/\n/g, ", ")}.`
+  : "Real size: a standard hand-held cosmetic of this kind (a tube about 15 cm long and 4 to 5 cm wide): held in a hand, it is about three quarters of the length of that hand and about half as wide as the palm; it is clearly smaller than the face.";
 /** Le texte imprimé ne doit jamais sortir à l'envers (effet miroir des selfies). */
 export const NO_MIRROR = "Every text printed on the product reads normally, left to right, NEVER mirrored or reversed, even in a selfie, a front-camera shot or a mirror reflection.";
 /** Pendant une retouche, le produit ne change jamais. */
@@ -57,7 +61,7 @@ export function buildPrompt(a: {
   const products = [a.product, ...oth.map((o) => o.product)];
   const productBlock = (p: Product) => [
     `"${p.name}"${p.look ? `: ${p.look}` : ""}`,
-    p.real_size ? `Real size: ${p.real_size.replace(/\n/g, ", ")}.` : "Real size: a standard hand-held cosmetic of this kind (a tube about 15 cm long and 4 to 5 cm wide): held in a hand, it is about three quarters of the length of that hand and about half as wide as the palm; it is clearly smaller than the face.",
+    realSizeLine(p),
     p.applied_look ? `The formula itself (out of the tube or applied on skin): ${p.applied_look}. Always show this exact colour and texture.` : "",
     p.texts?.length ? `Printed texts, spelled exactly:\n${textsBlock(p)}` : "",
   ].filter(Boolean).join("\n");
