@@ -103,7 +103,7 @@ export default function CompetitorShelf({ initial, userId }: { initial: Item[]; 
                 </div>
                 <div className="p-2 flex flex-col gap-1.5">
                   <Btn size="sm" variant="ghost" className="w-full justify-center" onClick={() => launch(x.path, "loose")}>Même style</Btn>
-                  <Btn size="sm" className="w-full justify-center" onClick={() => launch(x.path, "copy")}>Même pub avec mon produit</Btn>
+                  <Btn size="sm" className="w-full justify-center leading-tight" onClick={() => launch(x.path, "copy")}>Même pub avec mon produit</Btn>
                 </div>
               </Card>
             ))}

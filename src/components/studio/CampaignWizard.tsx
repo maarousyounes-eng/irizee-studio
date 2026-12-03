@@ -380,6 +380,15 @@ export default function CampaignWizard({ products, models, library, prefill }: P
       {step === "setup" && (
         <Card className="p-5 space-y-5">
           <h2 className="text-lg font-semibold">Que voulez-vous créer ?</h2>
+          {inspirations.length > 0 && (
+            <div className="flex items-center gap-3 rounded-xl bg-[#EBF2FF] px-3 py-2">
+              {inspirations.map((x) => (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img key={x.path} src={imgUrl(x.path)} alt="Inspiration" className="w-10 h-12 rounded-md object-cover" />
+              ))}
+              <p className="text-sm text-[#0A0A0B]">{inspMode === "copy" ? "On refait cette image avec votre produit." : "On reprend le style de cette image."} <span className="text-[#6B6B72]">Vous pourrez changer à l&apos;étape « Brief ».</span></p>
+            </div>
+          )}
           <div>
             <Label>Type de visuel</Label>
             <div className="flex flex-wrap gap-2">
