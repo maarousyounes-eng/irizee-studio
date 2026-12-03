@@ -22,6 +22,7 @@ export async function POST(req: Request) {
       feedback: b.feedback ? String(b.feedback).slice(0, 800) : undefined,
       previous: (Array.isArray(b.previous) ? b.previous : []).map((x: unknown) => String(x).slice(0, 1200)).slice(0, 5),
       base: Number.isInteger(b.base) && b.base >= 1 && b.base <= 5 ? b.base : undefined,
+      creative: b.creative === true,
     }));
     if (!directions.length) throw new HttpError(502, "Pas de direction reçue, réessayez");
     return { directions };

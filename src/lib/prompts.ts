@@ -568,10 +568,13 @@ export function textZoneLine(zone?: string) {
 }
 
 /** Directions artistiques : plusieurs univers de campagne cohérents, parmi lesquels le client choisit, AVANT les prises de vue. */
-export function directionsPrompt(a: { brief: string; n: number; type: string; products: string; rules: string[]; people: boolean; nInsp: number; analysis: string; avoid: string[]; textZone?: string; feedback?: string; previous?: string[]; taste?: string; /** direction choisie par le client (numéro, à partir de 1) : gardée telle quelle, on n'en rend que des versions retravaillées */ base?: number }) {
+export function directionsPrompt(a: { brief: string; n: number; type: string; products: string; rules: string[]; people: boolean; nInsp: number; analysis: string; avoid: string[]; textZone?: string; feedback?: string; previous?: string[]; taste?: string; /** direction choisie par le client (numéro, à partir de 1) : gardée telle quelle, on n'en rend que des versions retravaillées */ base?: number; /** carte blanche demandée par le client ; sinon le brief est suivi à la lettre */ creative?: boolean }) {
   return [
     "You are the creative director of an award-winning beauty advertising agency (the level of Aesop, Byredo, Rhode, Glossier, Jacquemus beauty campaigns). Propose ART DIRECTIONS for a whole campaign of the French cosmetics brand Irizée.",
-    `Client brief (French, absolute priority; it can be vague, e.g. "I would like to do this": then YOU bring the creative ideas): "${a.brief}"`,
+    `Client brief (French): "${a.brief}"`,
+    a.creative
+      ? "The client gives you CREATIVE FREEDOM: the brief gives the subject and what is mandatory, YOU bring the universe and the ideas. Whatever the brief states precisely is still respected."
+      : "THE BRIEF DECIDES. The client wants what they wrote, not your own ideas instead. Whatever the brief states (the background or set, how simple or rich the image is, the mood, the colours, who and what appears, the framing) is the same in every direction, exactly as asked. The directions differ only in what the brief leaves open. A brief that asks for something simple (a plain background, a clean and modern image with just the product) gets directions that are all that simple: no location, set or prop is added, and they differ in background colour, light, shadow and angle. When the brief says very little, stay sober and close to its words.",
     a.feedback ? [
       `The client reacted to your previous proposals: "${a.feedback}".`,
       a.previous?.length ? `Your previous proposals, numbered:\n${a.previous.map((x, i) => `${i + 1}. ${x}`).join("\n")}` : "",
@@ -596,8 +599,7 @@ export function directionsPrompt(a: { brief: string; n: number; type: string; pr
     a.avoid.length ? `Already proposed, do NOT repeat: ${a.avoid.join(" | ")}` : "",
     a.taste ? `BRAND TASTE (written by the client, follow it): ${a.taste}` : "",
     "Always REAL photography of real physical objects and real sets: never graphic design, illustration, 3D render or collage.",
-    a.feedback ? `Return ${a.n} directions in total. Each one is ONE coherent universe for the WHOLE campaign (all images share it): a strong central idea, the set and materials, the colour palette, the light, the attitude. Bold, editorial, premium and physically shootable; never cheesy (no roses, petals, decorative flowers or fruit, spa clichés) unless the brief asks.`
-      : `Propose ${a.n} CLEARLY DIFFERENT art directions. Each one is ONE coherent universe for the WHOLE campaign (all images share it): a strong central idea, the set and materials, the colour palette, the light, the attitude. Bold, editorial, premium and physically shootable; never cheesy (no roses, petals, decorative flowers or fruit, spa clichés) unless the brief asks.`,
+    `${a.feedback ? `Return ${a.n} directions in total.` : a.creative ? `Propose ${a.n} CLEARLY DIFFERENT art directions.` : `Propose ${a.n} art directions, each a different way of doing what the brief asks.`} Each one is ONE coherent look for the WHOLE campaign (all images share it): the central idea, the background or set and materials, the colour palette, the light, the attitude. ${a.creative ? "Bold, editorial, premium" : "Premium"} and physically shootable; never cheesy (no roses, petals, decorative flowers or fruit, spa clichés) unless the brief asks.`,
     'Return JSON only: {"directions": [{"title": str (French, 2-5 words), "concept": str (French, 1-2 sentences: the central idea and why it sells), "set": str (French: décor et matières), "palette": str (French: couleurs), "light": str (French: lumière), "attitude": str (French: ton, énergie, cadrages typiques)' + (a.feedback ? ', "keep": int | null, "from": int | null' : "") + '}]}',
   ].filter(Boolean).join("\n");
 }

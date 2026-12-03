@@ -54,6 +54,11 @@ export default function CampaignWizard({ products, models, library, prefill }: P
   const [aspect, setAspect] = useState("4:5");
   const [textZone, setTextZone] = useState("none");
   const [brief, setBrief] = useState("");
+  // Par défaut le brief est suivi à la lettre ; la carte blanche se demande
+  const [creative, setCreative] = useState(false);
+  /** brief + liberté pour lesquels les directions affichées ont été proposées (null : directions reprises d'ailleurs) */
+  const [dirsFor, setDirsFor] = useState<string | null>(null);
+  const dirsBusy = useRef(false);
   const [prevBrief, setPrevBrief] = useState<string | null>(null);
   const [inspirations, setInspirations] = useState<{ path: string; analysis: string; note: string; state: "loading" | "done" | "error" }[]>([]);
   const [inspMode, setInspMode] = useState<"loose" | "copy">("loose");
@@ -200,6 +205,7 @@ export default function CampaignWizard({ products, models, library, prefill }: P
   const common = () => ({ brief, visualType: vtype, productIds: ids, noProduct, noPeople, textZone, inspirationPaths: inspirations.map((x) => x.path), inspirationAnalyses: inspirations.filter((x) => x.state === "done").map((x) => ({ analysis: x.analysis, note: x.note })) });
 
   // Une esquisse rapide par direction, pour choisir avec les yeux : toujours avec les vrais packshots des produits choisis
+  const dirsSig = `${creative}|${brief.trim()}`;
   const sketchSig = `${ids.join(",")}|${noProduct}|${noPeople}|${modelIds[0] ?? ""}`;
   const sketchTok = useRef<Record<string, number>>({});
   const [sketchedFor, setSketchedFor] = useState("");
@@ -223,6 +229,8 @@ export default function CampaignWizard({ products, models, library, prefill }: P
   function goDirections() {
     setStep("direction");
     if (!dirs.length && !chosenText.trim()) proposeDirs();
+    // brief ou liberté changés depuis ces directions : elles ne répondent plus à la demande, on en propose de nouvelles
+    else if (dirsFor !== null && dirsFor !== dirsSig) proposeDirs("", true);
     // produits ou personne changés depuis les esquisses (ou direction reprise d'un concept) : on les refait avec les bons
     else if (dirs.length && sketchedFor !== sketchSig) { makeSketches(dirs); setRounds((all) => all.map((x, k) => (k === roundAt ? { ...x, sig: sketchSig } : x))); }
   }
@@ -244,14 +252,16 @@ export default function CampaignWizard({ products, models, library, prefill }: P
    * Avec une remarque (« Ajuster ») : ce que le client veut garder est gardé tel quel, et une version retravaillée
    * part de l'esquisse d'origine (seul le changement demandé est appliqué).
    */
-  async function proposeDirs(feedback = "") {
+  async function proposeDirs(feedback = "", fresh = false) {
+    if (dirsBusy.current) return;
+    dirsBusy.current = true;
     setError(null); setBusy("dirs");
     try {
       const old = dirs;
-      const kept = chosen !== null && old[chosen] ? old[chosen] : null;
+      const kept = !fresh && chosen !== null && old[chosen] ? old[chosen] : null;
       const seen = Array.from(new Set([...rounds.flatMap((x) => x.dirs), ...old].map((d) => d.title)));
       const r = await apiJob<{ directions: (Dir & { keep?: number; from?: number })[] }>(sb, "/api/shoots/directions", {
-        ...common(), n: kept ? 2 : 3, avoid: seen.slice(-12), feedback, previous: feedback ? old.map(dirText) : [], base: feedback && kept ? chosen! + 1 : undefined,
+        ...common(), creative, n: kept ? 2 : 3, avoid: seen.slice(-12), feedback, previous: feedback ? old.map(dirText) : [], base: feedback && kept ? chosen! + 1 : undefined,
       });
       const used = new Set<string>([...Object.keys(sketches), ...seen]);
       const list: Dir[] = kept ? [kept] : [];
@@ -270,12 +280,14 @@ export default function CampaignWizard({ products, models, library, prefill }: P
       }
       if (!list.length) throw new Error("Pas de direction reçue, réessayez");
       setDirs(list); setRework(""); setKeptSketch(null);
+      setDirsFor(dirsSig);
       if (kept) setChosen(list.indexOf(kept)); else { setChosen(null); setChosenText(""); }
       const before = rounds.length || !old.length ? rounds : [{ dirs: old, sig: sketchedFor }];
       setRounds([...before, { dirs: list, sig: sketchSig }]); setRoundAt(before.length);
       // les directions gardées gardent leur esquisse : on ne refait que les nouvelles
       makeSketches(list.filter((d) => !old.includes(d) || sketches[d.title]?.state !== "done"), { bases, change: feedback });
     } catch (e) { setError(e instanceof Error ? e.message : "Erreur"); }
+    dirsBusy.current = false;
     setBusy("");
   }
 
@@ -532,9 +544,18 @@ export default function CampaignWizard({ products, models, library, prefill }: P
             <h2 className="text-lg font-semibold">{isBa ? "Précisions (facultatif)" : isCar ? "Racontez votre carrousel" : "Dites ce que vous aimeriez faire"}</h2>
             <p className="text-sm text-[#52525B]">{isBa ? "Ce que vous voulez préciser sur la personne ou la photo. Vous pouvez aussi déposer à droite un vrai avant/après que vous aimez : l'IA reprend son cadrage et sa lumière, jamais la personne."
               : isCar ? "Le sujet et le message, même en une phrase. Si vous avez déjà votre plan slide par slide, collez-le ici : il sera suivi tel quel. Le plan détaillé vous est proposé à l'étape 4."
-              : "Même en une phrase vague. Les idées, c'est l'étape suivante qui les apporte."}</p>
+              : "Même en une phrase. Plus vous êtes précis, plus le résultat colle à ce que vous voulez."}</p>
             <textarea className={INPUT + " min-h-[130px]"} value={brief} onChange={(e) => setBrief(e.target.value)} aria-label="Votre brief" autoFocus
               placeholder={isBa ? "Ex. : taches surtout sur la pommette, cheveux bruns attachés, bandeau blanc." : isCar ? "Ex. : pourquoi le nila bleu illumine le teint, du geste jusqu'au résultat. Ton direct, pas nunuche." : "Ex. : une campagne hiver pour le Masque Nila, luxe et mode, pas nunuche."} />
+            {!isBa && (
+              <div>
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" className={chip(!creative)} aria-pressed={!creative} onClick={() => setCreative(false)}>Respecter mon brief</button>
+                  <button type="button" className={chip(creative)} aria-pressed={creative} onClick={() => setCreative(true)}>Carte blanche créative</button>
+                </div>
+                <p className="text-xs text-[#6B6B72] mt-1.5">{creative ? "L'IA apporte ses propres univers à partir de votre sujet." : "Les directions restent dans ce que vous écrivez : un fond uni demandé reste un fond uni. Elles ne changent que ce que vous n'avez pas précisé."}</p>
+              </div>
+            )}
             {!isBa && (
               <div className="flex flex-wrap items-center gap-2">
                 <Btn size="sm" variant="ghost" onClick={improve} disabled={busy !== "" || !brief.trim()}>{busy === "brief" ? <Spinner /> : <Wand2 size={13} />} Améliorer mon brief</Btn>
