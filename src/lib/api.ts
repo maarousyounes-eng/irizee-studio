@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { BudgetError } from "@/lib/gemini";
 
 export class HttpError extends Error {
   constructor(public status: number, message: string) { super(message); }
@@ -18,7 +19,7 @@ export function handle(fn: () => Promise<unknown>) {
   return fn().then(
     (data) => NextResponse.json(data ?? { ok: true }),
     (e: unknown) => {
-      const status = e instanceof HttpError ? e.status : 500;
+      const status = e instanceof HttpError || e instanceof BudgetError ? e.status : 500;
       return NextResponse.json({ error: e instanceof Error ? e.message : "Erreur inconnue" }, { status });
     }
   );
