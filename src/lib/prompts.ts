@@ -308,23 +308,6 @@ export const READ_LABEL_PROMPT =
 export const LOCATE_PRODUCT_PROMPT =
   'Find the largest, most prominent cosmetic product (tube, bottle) in this advertising photo. Return JSON only: {"box": [ymin, xmin, ymax, xmax]} with integer coordinates from 0 to 1000 relative to the image, covering the whole product including its cap.';
 
-/** Textes publicitaires : plusieurs angles, longueurs adaptées à Meta, TikTok et Google. */
-export function adCopyPrompt(a: { product: Product; rules: string[]; idea: string; n: number; hasImage: boolean }) {
-  return [
-    "You are a senior performance copywriter for the French cosmetics brand Irizée. Write ad copy IN FRENCH for Meta (Instagram/Facebook), TikTok and Google.",
-    a.hasImage ? "The attached image is the visual that will be used for the ad: write copy that matches it." : "",
-    `Product: "${a.product.name}".`,
-    a.product.texts?.length ? `Facts printed on the product (the ONLY product facts you may use): ${a.product.texts.join(" | ")}` : "",
-    a.rules.length ? `Brand rules (mandatory):\n${a.rules.map((r, i) => `${i + 1}. ${r}`).join("\n")}` : "",
-    `Client's idea for this ad: "${a.idea}"`,
-    "COMPLIANCE (mandatory): no medical or therapeutic claims, no guaranteed results, no before/after promises, no body shaming. NEVER invent a price, a discount, a promo code, a number of customers, a rating, an ingredient, a percentage or a customer review: use them only if the client's idea gives them, word for word. If the idea contains a customer review, put it verbatim in quote (and the author if given), otherwise quote and quote_author are empty strings. badge is a very short sticker text (max 12 characters, e.g. \"-20 %\", \"Nouveau\") ONLY if the idea mentions a promo or a launch, otherwise an empty string.",
-    `Write ${a.n} DIFFERENT angles (for example: benefit, emotion/self-care, routine, social proof only if given, offer only if given, curiosity).`,
-    "Length limits (hard): hook ≤ 45 characters (big text on the image, punchy, no hashtags); headline ≤ 40; primary_text ≤ 300 with the key message in the first 125 characters, may include 1–2 emojis; bullets: exactly 3 short benefits ≤ 32 characters each, taken from the product facts; tiktok_caption ≤ 100 characters with 2–3 relevant hashtags; google.headlines: 5 different headlines ≤ 30 characters; google.long_headline ≤ 90; google.descriptions: 2 descriptions ≤ 90.",
-    'cta is one of: "Découvrir", "Acheter", "Commander", "En savoir plus", "Essayer".',
-    'Return JSON only: {"angles":[{"name":str (2-4 words in French describing the angle),"hook":str,"headline":str,"primary_text":str,"cta":str,"badge":str,"bullets":[str,str,str],"quote":str,"quote_author":str,"tiktok_caption":str,"google":{"headlines":[str,str,str,str,str],"long_headline":str,"descriptions":[str,str]}}]}',
-  ].filter(Boolean).join("\n");
-}
-
 // ---------------------------------------------------------------- Types de visuel
 
 
@@ -449,23 +432,6 @@ export function slidesPlanPrompt(a: { idea: string; n: number; style: string; pr
     free
       ? 'Return JSON only: {"slides": [{"photo": str, "title": str, "body": str, "layout": str, "zone": str, "products": [str] (exact product names visible in the photo, or []), "person": "none" | "hands" | "model"}]}'
       : 'Return JSON only: {"slides": [{"photo": str, "title": str, "body": str, "layout": str, "zone": str}]}',
-  ].filter(Boolean).join("\n");
-}
-
-/** Le « photographe » : un plan de prises de vue (une par image) avant toute génération. */
-export function shotListPrompt(a: { brief: string; analysis: string; n: number; type: string; products: string; people: number; noProduct: boolean; perShot?: string[][] }) {
-  return [
-    "You are an award-winning commercial beauty photographer and art director preparing the SHOT LIST of a professional photo shoot for the French cosmetics brand Irizée.",
-    `Client brief (in French): "${a.brief}"`,
-    a.analysis ? `Mood / style reference described:\n${a.analysis}` : "",
-    a.noProduct ? "No product appears in these photos." : `Product(s) to feature, exactly as they are:\n${a.products}`,
-    a.people ? `Model(s): ${a.people} real person(s) (identity given separately), directed like a professional model.` : "No person in these photos.",
-    a.type === "social" ? "Use: organic Instagram posts, natural and authentic." : a.type === "ad" ? "Use: paid social ads, the product is the hero." : "",
-    "STRICT: never invent anything the brief does not ask for. Every shot is ONE single clean photograph: no diptych, no collage, no split frame, no phone interface, no grid, no icon, no text or graphic overlay. The product is held naturally and upright (label facing the camera), at its real small size (no longer than the model's hand). Only describe the formula on the skin if the brief mentions applying it.",
-    a.perShot?.length ? `PRODUCTS PER SHOT (mandatory: each shot shows EXACTLY these products and never mentions or shows any other product):\n${a.perShot.map((ps, i) => `Shot ${i + 1}: ${ps.join(" + ")}`).join("\n")}` : "",
-    `Write ${a.n} shots that together form a coherent, varied professional series (vary framing: wide / medium / close-up / detail; vary angles and gestures), all in the same set, light and colour mood.`,
-    "For each shot write ONE dense English paragraph (60-90 words) a photographer would follow: framing and camera angle, lens and aperture (e.g. 85mm f/2.8), light setup (key light type and direction, fill, rim, natural window light...), set and props, exact pose and gesture direction for the model (where the hands are, how the product is held so the label faces the camera at a natural angle and realistic size), expression, styling, colour grade. Physically plausible, never an extreme close-up of the label unless the brief asks.",
-    'Return JSON only: {"shots": [str]}',
   ].filter(Boolean).join("\n");
 }
 
