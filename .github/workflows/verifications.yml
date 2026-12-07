@@ -1,0 +1,40 @@
+name: Vérifications
+
+# Tourne sur chaque PR et à chaque envoi sur main, dev.
+# Contrôle les types TypeScript et lance les tests (vitest).
+# Aucun secret n'est nécessaire : rien n'est déployé ici, Vercel s'en charge.
+# Pour bloquer la fusion d'une PR en échec : Settings > Branches > règle de
+# protection, cocher « Vérifications » comme required status check.
+
+on:
+  pull_request:
+  push:
+    branches: [main, dev]
+
+concurrency:
+  group: verifications-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verifications:
+    name: Vérifications
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      # npm ci échoue si package-lock.json ne correspond pas à package.json.
+      - name: Installation
+        run: npm ci
+
+      - name: Types
+        run: npm run type-check
+
+      # Lancés même si les types échouent, pour voir les deux résultats.
+      - name: Tests
+        if: success() || failure()
+        run: npm test
