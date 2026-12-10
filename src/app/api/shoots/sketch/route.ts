@@ -2,7 +2,7 @@ import sharp from "sharp";
 import { requireUser, handle, HttpError, withJob } from "@/lib/api";
 import { gemini, imgPart, firstImage, withAiCtx, type Part } from "@/lib/gemini";
 import { download, loadProduct, IMAGE_MODEL } from "@/lib/generation";
-import { REAL_LOOK, realSizeLine } from "@/lib/prompts";
+import { REAL_LOOK, realSizeLine, formulaLine, textureRoleLine } from "@/lib/prompts";
 
 export const maxDuration = 120;
 
@@ -19,6 +19,10 @@ export async function POST(req: Request) {
     // Pour chaque produit : son packshot (le design) puis, si la fiche en a une, sa photo de référence réaliste (l'aspect réel)
     const packs = (await Promise.all(prods.flatMap((p) => [p!.product.real_photo_path, p!.imagePaths[0]].filter(Boolean).map((path) => download(sb, path as string).catch(() => null))))).filter(Boolean) as { buf: Buffer; mime: string }[];
     const anyReal = prods.some((p) => !!p!.product.real_photo_path);
+    // Photo de texture de chaque soin qui en a une (sa couleur, sa matière), jointe juste après les références des produits :
+    // sans elle, l'esquisse inventait la formule, et l'image pilote reprend l'esquisse.
+    const textures = (await Promise.all(prods.filter((p) => p!.product.texture_path).map(async (p) => ({ name: p!.product.name, img: await download(sb, p!.product.texture_path as string).catch(() => null) }))))
+      .flatMap((t) => (t.img ? [{ name: t.name, img: t.img }] : []));
     // Mannequin choisi : l'esquisse montre déjà cette personne (le premier mannequin, celui de l'image pilote)
     const modelId = !b.noPeople && Array.isArray(b.modelIds) && typeof b.modelIds[0] === "string" ? (b.modelIds[0] as string) : null;
     let modelRef: { buf: Buffer; mime: string } | null = null, modelDesc = "";
@@ -35,7 +39,7 @@ export async function POST(req: Request) {
       "ONE SINGLE PHOTOGRAPH filling the whole frame: never a grid, a contact sheet, a diptych, a split screen or a collage of several photos, even when the direction describes several shots or moments. In that case, show only its main image.",
       `ART DIRECTION: ${direction}`,
       prods.length
-        ? `The first ${packs.length > 1 ? `${packs.length} images are` : "image is"} the reference${packs.length > 1 ? "s" : ""} of the product${prods.length > 1 ? "s" : ""} (${prods.map((p) => `"${p!.product.name}"`).join(", ")}): for each product ${anyReal ? "a REAL PHOTO first (the product exactly as it is: shape, cap, material, sheen; ignore its background), then its label artwork (a clean render, for the printed texts and layout; where they differ, the REAL PHOTO is right)" : "its packshot render"}. Show ${prods.length > 1 ? "exactly one of each" : "exactly one"}, at its real size, entirely visible. Its DESIGN comes from the packshot (shape, material, colours, logo, label layout; never another packaging, never recoloured), but it is PHOTOGRAPHED in the scene as a real physical object: lit by the light of the scene, with real reflections of the set on its surface, natural perspective and tilt, contact shadows; when a hand holds it, the fingers really wrap around it and hide part of it. Never a flat cut-out pasted on the photo.\n${prods.map((p) => `"${p!.product.name}". ${realSizeLine(p!.product)}`).join("\n")}`
+        ? `The first ${packs.length > 1 ? `${packs.length} images are` : "image is"} the reference${packs.length > 1 ? "s" : ""} of the product${prods.length > 1 ? "s" : ""} (${prods.map((p) => `"${p!.product.name}"`).join(", ")}): for each product ${anyReal ? "a REAL PHOTO first (the product exactly as it is: shape, cap, material, sheen; ignore its background), then its label artwork (a clean render, for the printed texts and layout; where they differ, the REAL PHOTO is right)" : "its packshot render"}. Show ${prods.length > 1 ? "exactly one of each" : "exactly one"}, at its real size, entirely visible. Its DESIGN comes from the packshot (shape, material, colours, logo, label layout; never another packaging, never recoloured), but it is PHOTOGRAPHED in the scene as a real physical object: lit by the light of the scene, with real reflections of the set on its surface, natural perspective and tilt, contact shadows; when a hand holds it, the fingers really wrap around it and hide part of it. Never a flat cut-out pasted on the photo.\n${prods.map((p) => [`"${p!.product.name}". ${realSizeLine(p!.product)}`, formulaLine(p!.product, textures.some((t) => t.name === p!.product.name))].filter(Boolean).join(" ")).join("\n")}${textures.map((t, i) => `\n${i === 0 ? "The image right after the product references" : "The next image"}: ${textureRoleLine(t.name)}`).join("")}`
         : "No product in the image: no bottle, tube, jar or packaging at all, even if the art direction mentions one.",
       b.noPeople ? "No person in the image."
         : modelRef ? `The ${base ? "image just before the base sketch" : "last image"} is the MODEL REFERENCE: the person in the photo is exactly this person (same face, skin tone, hair colour and hairstyle)${modelDesc ? `: ${modelDesc}` : ""}. Real skin with visible texture.`
@@ -44,7 +48,7 @@ export async function POST(req: Request) {
       REAL_LOOK,
       "No added text, logo, frame or collage. No flowers, towels or spa props unless the direction asks for them.",
     ].filter(Boolean).join("\n");
-    const parts: Part[] = [{ text: prompt }, ...packs.map((p) => imgPart(p.buf, p.mime)), ...(modelRef ? [imgPart(modelRef.buf, modelRef.mime)] : []), ...(base ? [imgPart(base.buf, base.mime)] : [])];
+    const parts: Part[] = [{ text: prompt }, ...packs.map((p) => imgPart(p.buf, p.mime)), ...textures.map((t) => imgPart(t.img.buf, t.img.mime)), ...(modelRef ? [imgPart(modelRef.buf, modelRef.mime)] : []), ...(base ? [imgPart(base.buf, base.mime)] : [])];
     const quality = b.quality === "medium" ? "medium" : "low";
     const buf = firstImage(await withAiCtx({ sb, userId: user.id }, () => gemini(IMAGE_MODEL, parts, { purpose: "esquisse direction", image: true, aspect: "2:3", quality, noFit: true, timeoutMs: 100_000 })));
     if (!buf) throw new HttpError(502, "Esquisse impossible, réessayez");
