@@ -38,6 +38,21 @@ export const REAL_LOOK = "This is a real photograph of real physical things. The
 export const realSizeLine = (p: { real_size?: string | null }) => p.real_size?.trim()
   ? `Real size: ${p.real_size.replace(/\n/g, ", ")}.`
   : "Real size: a standard hand-held cosmetic of this kind (a tube about 15 cm long and 4 to 5 cm wide): held in a hand, it is about three quarters of the length of that hand and about half as wide as the palm; it is clearly smaller than the face.";
+/** La photo de texture d'un soin, dite de la même façon à l'esquisse et à l'image finale : à quel produit elle appartient, et qu'elle ne sert qu'à la formule. */
+export const textureRoleLine = (name: string) => `TEXTURE REFERENCE of "${name}" = how the formula of this product looks (colour, finish) out of its packaging or on skin. Use it only for the formula of "${name}", never as packaging.`;
+/**
+ * Le soin lui-même (sa couleur, sa matière). Avec une photo de texture, elle seule fait foi : elle passe avant le texte
+ * de la fiche et avant toute autre image (esquisse, image pilote, inspiration). Sans photo, le texte de la fiche, s'il existe.
+ */
+export const formulaLine = (p: { applied_look?: string | null }, hasTexture: boolean) => {
+  const words = p.applied_look?.trim();
+  if (hasTexture) return `The formula itself (out of its packaging or applied on skin) has exactly the colour and finish of its TEXTURE REFERENCE, even where a sketch, a pilot image or a style reference shows it differently.${words ? ` In words: ${words} (where these words and the TEXTURE REFERENCE differ, the TEXTURE REFERENCE is right).` : ""}`;
+  return words ? `The formula itself (out of the tube or applied on skin): ${words}. Always show this exact colour and texture.` : "";
+};
+/** Image pilote : l'esquisse choisie, en version finale. Pour la formule, la photo de texture l'emporte sur l'esquisse. */
+export const heroShotLine = (hasTexture: boolean) =>
+  "The finished photograph of the CHOSEN SKETCH: the same subject, the same pose and gesture, the same framing and composition, the same set and light, now real and precise (the product exactly as its packshot, at its real size)."
+  + (hasTexture ? " One exception: the skincare formula itself. Its colour and finish come from the TEXTURE REFERENCE, which wins over the sketch wherever the two differ." : "");
 /** Le texte imprimé ne doit jamais sortir à l'envers (effet miroir des selfies). */
 export const NO_MIRROR = "Every text printed on the product reads normally, left to right, NEVER mirrored or reversed, even in a selfie, a front-camera shot or a mirror reflection.";
 /** Pendant une retouche, le produit ne change jamais. */
@@ -49,20 +64,24 @@ const textsBlock = (p: Product) => (p.texts ?? []).map((t) => `- ${t}`).join("\n
 export function buildPrompt(a: {
   product: Product; rules: string[]; userPrompt: string; aspect: string; analysis: string;
   others?: { product: Product; n: number; real?: boolean }[]; hasRealPhoto?: boolean; variation: string; nProductImages: number; hasModelRef: boolean; modelDescription?: string; noPeople: boolean; noProduct?: boolean;
-  nModelRefs?: number; seriesRef?: boolean; typeLine?: string; realism?: string; hasStyleRef?: boolean; hasTexture?: boolean; shot?: string; inspMode?: "copy" | "loose"; layoutLine?: string; seriesMode?: "carousel" | "campaign" | "sketch" | "sketchLoose";
+  nModelRefs?: number; seriesRef?: boolean; typeLine?: string; realism?: string; hasStyleRef?: boolean; shot?: string; inspMode?: "copy" | "loose"; layoutLine?: string; seriesMode?: "carousel" | "campaign" | "sketch" | "sketchLoose";
   /** Image sans visage : seulement les mains (carnation donnée en texte) */
   handsOnly?: boolean; handsOf?: string;
   /** Image sans emballage mais où le soin lui-même (sa texture) peut apparaître */
   formula?: string;
+  /** Photos de texture jointes juste après les images des produits : le nom du produit de chacune, dans l'ordre des images */
+  textures?: string[];
 }) {
   const nModels = a.hasModelRef ? Math.max(1, a.nModelRefs ?? 1) : 0;
   // Version courte et cohérente : chaque consigne n'apparaît qu'une fois, sans ordres contradictoires.
   const oth = a.others ?? [];
   const products = [a.product, ...oth.map((o) => o.product)];
+  const textures = a.textures ?? [];
+  const sketchFormula = textures.length ? " The colour and finish of the skincare formula come from the TEXTURE REFERENCE, never from the sketch." : "";
   const productBlock = (p: Product) => [
     `"${p.name}"${p.look ? `: ${p.look}` : ""}`,
     realSizeLine(p),
-    p.applied_look ? `The formula itself (out of the tube or applied on skin): ${p.applied_look}. Always show this exact colour and texture.` : "",
+    formulaLine(p, textures.includes(p.name)),
     p.texts?.length ? `Printed texts, spelled exactly:\n${textsBlock(p)}` : "",
   ].filter(Boolean).join("\n");
   const roles = [
@@ -70,11 +89,11 @@ export function buildPrompt(a: {
       ? `Image 1: a REAL PHOTO of the product "${a.product.name}": the product exactly as it is (its shape, its cap, its material and sheen). Use it only for the product: ignore its background and the surface it lies on. Image${a.nProductImages > 1 ? `s 2 to ${a.nProductImages + 1}` : " 2"}: its label artwork (a clean render and other views): use ${a.nProductImages > 1 ? "them" : "it"} to read the printed texts and their layout; wherever ${a.nProductImages > 1 ? "they differ" : "it differs"} from the real photo (cap, material, surface), the REAL PHOTO is right.`
       : (a.nProductImages > 1 ? `Images 1 to ${a.nProductImages}: the product "${a.product.name}": image 1 is its packshot (the design reference), the other${a.nProductImages > 2 ? "s are" : " is"} an additional view of the same product, never a scene to reproduce.` : `Image 1: packshot of the product "${a.product.name}".`),
     ...oth.map((o) => o.real ? `Next ${o.n + 1} images: a REAL PHOTO (the product exactly as it is; ignore its background), then the label artwork, of the product "${o.product.name}".` : `Next ${o.n} image(s): packshot of the product "${o.product.name}".`),
-    a.hasTexture ? "Next image: TEXTURE REFERENCE = how the formula of the product looks (colour, finish) out of the tube or on skin. Use it only for the formula, never as packaging." : "",
+    ...textures.map((name) => `Next image: ${textureRoleLine(name)}`),
     nModels === 1 ? "Next image: the MODEL REFERENCE (the person to show)." : nModels > 1 ? `Next ${nModels} images: the MODEL REFERENCES (the ${nModels} persons to show, one image per person).` : "",
     !a.seriesRef ? ""
-      : a.seriesMode === "sketch" ? "Next image: the CHOSEN SKETCH = a rough draft the client picked: keep its set, materials, colour palette, light and overall composition, and turn it into a finished, real photograph. Ignore its flaws (wrong label text, rough product): the product comes from the packshot."
-      : a.seriesMode === "sketchLoose" ? "Next image: the CHOSEN SKETCH = a rough draft of the art direction the client picked: keep its set, materials, colour palette and light, and make a finished, real photograph. The subject and the composition are the ones described for this image, not necessarily those of the sketch. Ignore its flaws (wrong label text, rough product): the product comes from the packshot."
+      : a.seriesMode === "sketch" ? "Next image: the CHOSEN SKETCH = a rough draft the client picked: keep its set, materials, colour palette, light and overall composition, and turn it into a finished, real photograph. Ignore its flaws (wrong label text, rough product): the product comes from the packshot." + sketchFormula
+      : a.seriesMode === "sketchLoose" ? "Next image: the CHOSEN SKETCH = a rough draft of the art direction the client picked: keep its set, materials, colour palette and light, and make a finished, real photograph. The subject and the composition are the ones described for this image, not necessarily those of the sketch. Ignore its flaws (wrong label text, rough product): the product comes from the packshot." + sketchFormula
       : a.seriesMode === "campaign" ? `Next image: the PILOT IMAGE of this campaign, approved by the client: same set, materials, colour palette, light, colour grade and photographic style (${a.hasModelRef ? "the person is always the one of the MODEL REFERENCE, even if the pilot shows someone else" : "and the same person, if a person appears"}). Create a DIFFERENT shot of the same campaign, as described in the idea for this image: never a copy of the pilot.`
       : "Next image: the SERIES REFERENCE = the first image of the same series: match its art direction, colour grade and photographic quality (and its person, if a person appears in both), but NEVER copy its subject, set or composition: this image shows what is described for it below.",
     a.hasStyleRef === false ? "" : "Last image(s): the STYLE REFERENCE.",

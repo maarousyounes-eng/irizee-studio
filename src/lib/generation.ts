@@ -1,7 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { MODELS, gemini, imgPart, firstImage, firstText, noImageReason, parseJson, withAiCtx, type Part } from "./gemini";
 import sharp from "sharp";
-import { textZoneLine, maskEditPrompt, wantsPhoneUi, baAfterPrompt, baBeforePrompt, typeLine, REALISM_NATURAL, buildPrompt, correctionPrompt, qcPromptNoProduct, sizeLine, formatPrompt, interpretPrompt, localEditPrompt, LOCATE_PRODUCT_PROMPT, READ_LABEL_PROMPT, qcPrompt, variationHint } from "./prompts";
+import { textZoneLine, maskEditPrompt, wantsPhoneUi, baAfterPrompt, baBeforePrompt, typeLine, REALISM_NATURAL, buildPrompt, correctionPrompt, qcPromptNoProduct, sizeLine, formatPrompt, interpretPrompt, localEditPrompt, LOCATE_PRODUCT_PROMPT, READ_LABEL_PROMPT, qcPrompt, variationHint, heroShotLine } from "./prompts";
 import { normalizeSlides, normalizeCast, type Cast, type TypeParams } from "./visualTypes";
 import { cropTo, cropWindow, type Box } from "./framing";
 import { ensurePilotLook } from "./pilot";
@@ -455,8 +455,6 @@ async function generateImageInner(sb: SupabaseClient, image: ImageRow, userId: s
       if (!series) seriesMode = undefined;
       // « Autre idée » sur l'image pilote : l'esquisse ne donne plus que l'univers, la composition suit la nouvelle idée
       if (seriesMode === "sketch" && idea) seriesMode = "sketchLoose";
-      // Image pilote : c'est l'esquisse choisie par le client, en version finale (jamais une autre prise de vue)
-      const heroShot = seriesMode === "sketch" ? "The finished photograph of the CHOSEN SKETCH: the same subject, the same pose and gesture, the same framing and composition, the same set and light, now real and precise (the product exactly as its packshot, at its real size)." : null;
       // Mannequin créé par l'IA : une seule et même personne sur toute la série (celle de l'esquisse, puis du pilote ou de la couverture)
       const sameAi = !modelRefs.length && !noPeople && !handsOnly && seriesMode
         ? `The human model: exactly the same fictional person as in the ${seriesMode === "campaign" ? "PILOT IMAGE" : seriesMode === "carousel" ? "SERIES REFERENCE" : "CHOSEN SKETCH"} (same face, skin tone, hair colour and hairstyle), shown as a real person with real skin.`
@@ -474,9 +472,15 @@ async function generateImageInner(sb: SupabaseClient, image: ImageRow, userId: s
       // Mannequin choisi : les visages des inspirations sont floutés pour ne jamais se mélanger avec le sien
       if (modelRefs.length && inspirations.length) inspirations = await Promise.all(inspirations.map(blurFaces));
       const nSlides = normalizeSlides(tp.slides).length || 1;
-      // Photo de la texture du soin (couleur, rendu sur la peau)
-      // la texture du soin peut servir même sur une image sans emballage (gros plan de texture)
-      const texture = (!noProduct || (cast && !shoot.no_product)) && loaded.product.texture_path ? await download(sb, loaded.product.texture_path).catch(() => null) : null;
+      // Photo de la texture du soin (couleur, rendu sur la peau) : une par produit de l'image qui en a une, le produit principal d'abord.
+      // La texture du soin peut servir même sur une image sans emballage (gros plan de texture) : celle du produit principal.
+      const texProducts = !noProduct ? [loaded.product, ...others.map((o) => o.product)] : cast && !shoot.no_product ? [loaded.product] : [];
+      const textures = (await Promise.all(texProducts.filter((p) => p.texture_path).map(async (p) => ({ name: p.name, img: await download(sb, p.texture_path as string).catch(() => null) }))))
+        .flatMap((t) => (t.img ? [{ name: t.name, img: t.img }] : []));
+      const mainTexture = textures.some((t) => t.name === loaded.product.name);
+      // Image pilote : c'est l'esquisse choisie par le client, en version finale (jamais une autre prise de vue).
+      // Pour la formule du soin, la photo de texture l'emporte sur l'esquisse (une esquisse peut l'avoir mal rendue).
+      const heroShot = seriesMode === "sketch" ? heroShotLine(textures.length > 0) : null;
       // mains seulement : la carnation vient de la fiche du mannequin de cette image
       let handsDesc = "";
       if (handsOnly) {
@@ -491,7 +495,7 @@ async function generateImageInner(sb: SupabaseClient, image: ImageRow, userId: s
       }
       const redoBrief = redo ? `\n\nTHIS IS A NEW TAKE replacing a previous attempt the client rejected. Client's remarks to apply: ${String(prm0.instruction || image.feedback || "")}${prev ? " The LAST image is that rejected previous attempt: do NOT copy its composition, pose or framing where the client asked for a change; keep only what the client did not criticise (same person, same product, same style)." : ""}` : "";
       const prompt = buildPrompt({
-        product, rules, userPrompt: shoot.prompt + redoBrief, aspect, analysis: analysisFor, hasTexture: !!texture,
+        product, rules, userPrompt: shoot.prompt + redoBrief, aspect, analysis: analysisFor, textures: textures.map((t) => t.name),
         shot: ((s) => {
           const lookLine = look ? `CAMPAIGN LOOK, set by the pilot image the client approved (identical in every image: same set and materials, same light and colour grade, same styling): ${look}\nThis image is ANOTHER photograph of the same campaign, not the pilot again: it has its own framing, camera distance, angle, pose and product placement${s || vtype === "carousel" ? ", exactly as described for it" : ""}.` : "";
           const head = [tp.direction ? `CAMPAIGN ART DIRECTION (shared by every image): ${tp.direction}` : "", lookLine].filter(Boolean).join("\n");
@@ -502,11 +506,11 @@ async function generateImageInner(sb: SupabaseClient, image: ImageRow, userId: s
         seriesRef: !!series, seriesMode,
         others: others.map((o, k) => ({ product: o.product, n: 1, real: !!otherReals[k] })), hasRealPhoto: !!mainReal, variation: sameAi ?? casting ?? variationHint(image.variant_index, noPeople), nProductImages: imagePaths.length,
         hasModelRef: modelRefs.length > 0, nModelRefs: modelRefs.length, modelDescription: descs.join(" / "), noPeople, noProduct, handsOnly, handsOf: handsOnly ? handsDesc : undefined,
-        formula: noProduct && cast && !shoot.no_product && loaded.product.applied_look ? `"${loaded.product.name}": ${loaded.product.applied_look}` : undefined,
+        formula: noProduct && cast && !shoot.no_product && (loaded.product.applied_look || mainTexture) ? `"${loaded.product.name}"${loaded.product.applied_look ? `: ${loaded.product.applied_look}` : ""}${mainTexture ? " (its colour and finish are exactly those of its TEXTURE REFERENCE, which is right wherever a description or another image differs)" : ""}` : undefined,
         ...(vtype === "photo" ? {} : { typeLine: typeLine(vtype, tp, image.variant_index, nSlides), hasStyleRef: inspirations.length > 0, realism: vtype === "ba" ? REALISM_NATURAL : undefined }),
       });
       nInsp = inspirations.length;
-      parts = [{ text: prompt + (prev ? "\n(The very last image after the style reference is the rejected previous attempt.)" : "") }, ...packshots.map((p) => imgPart(p.buf, p.mime)), ...(texture ? [imgPart(texture.buf, texture.mime)] : []), ...modelRefs.map((r) => imgPart(r.buf, r.mime)), ...(series ? [imgPart(series.buf, series.mime)] : []), ...inspirations.map((p) => imgPart(p.buf, p.mime)), ...(prev ? [imgPart(prev.buf, prev.mime)] : [])];
+      parts = [{ text: prompt + (prev ? "\n(The very last image after the style reference is the rejected previous attempt.)" : "") }, ...packshots.map((p) => imgPart(p.buf, p.mime)), ...textures.map((t) => imgPart(t.img.buf, t.img.mime)), ...modelRefs.map((r) => imgPart(r.buf, r.mime)), ...(series ? [imgPart(series.buf, series.mime)] : []), ...inspirations.map((p) => imgPart(p.buf, p.mime)), ...(prev ? [imgPart(prev.buf, prev.mime)] : [])];
       if (prev) nInsp = 0; // le repli « sans inspiration » retirerait la photo précédente
     }
   } else {
